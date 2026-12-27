@@ -15,6 +15,9 @@ BEGIN
     UPDATE expense_payers SET expense_id = new_id WHERE expense_id = '';
     UPDATE receipt_items SET expense_id = new_id WHERE expense_id = '';
     UPDATE comments SET expense_id = new_id WHERE expense_id = '';
+    UPDATE expense_history SET expense_id = new_id WHERE expense_id = '';
+    UPDATE memories SET expense_id = new_id WHERE expense_id = '';
+    UPDATE memory_photos SET expense_id = new_id WHERE expense_id = '';
     DELETE FROM expenses WHERE id = '';
 END $$;
 
