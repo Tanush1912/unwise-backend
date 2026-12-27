@@ -24,6 +24,8 @@ type ExpenseRepository interface {
 	Create(ctx context.Context, expense *models.Expense) error
 	IsIDTaken(ctx context.Context, id, groupID string) (bool, error)
 	IsOpenSuggestion(ctx context.Context, id string) (bool, error)
+	GetChosenCategory(ctx context.Context, id string) (string, error)
+	ChooseCategory(ctx context.Context, id, category string) error
 	CloseTab(ctx context.Context, id, groupID string) (version int, err error)
 	Update(ctx context.Context, expense *models.Expense) (bool, error)
 	GetExplanation(ctx context.Context, id, key string) (string, error)
@@ -199,6 +201,22 @@ func (r *expenseRepository) IsIDTaken(ctx context.Context, id, groupID string) (
 		return false, fmt.Errorf("checking expense ID: %w", err)
 	}
 	return isTaken, nil
+}
+
+// GetChosenCategory returns "" when nobody chose one.
+func (r *expenseRepository) GetChosenCategory(ctx context.Context, id string) (category string, err error) {
+	if err = r.getQuerier().QueryRow(ctx, `SELECT COALESCE(MAX(spent_on), '') FROM expenses WHERE id = $1 AND spent_on_chosen_at IS NOT NULL`, id).Scan(&category); err != nil {
+		return "", fmt.Errorf("getting chosen category: %w", err)
+	}
+	return category, nil
+}
+
+// ChooseCategory leaves updated_at alone, so that it does not get in the way of someone editing the bill.
+func (r *expenseRepository) ChooseCategory(ctx context.Context, id, category string) error {
+	if _, err := r.getQuerier().Exec(ctx, `UPDATE expenses SET spent_on = $2, spent_on_chosen_at = NOW() WHERE id = $1`, id, category); err != nil {
+		return fmt.Errorf("choosing category: %w", err)
+	}
+	return nil
 }
 
 // IsOpenSuggestion reports whether someone is still being asked about this bill.

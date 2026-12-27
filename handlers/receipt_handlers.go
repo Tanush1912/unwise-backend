@@ -65,6 +65,7 @@ func (h *Handlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 		"total":             result.Total,
 		"currency":          result.Currency,
 		"place":             result.Place,
+		"rounding":          result.Rounding,
 		"unsure":            result.Unsure,
 	}
 

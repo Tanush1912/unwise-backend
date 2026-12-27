@@ -35,6 +35,14 @@ func (m *mockExpenseRepo) GetReceiptItemsByGroup(ctx context.Context, groupID st
 	return nil, nil
 }
 
+func (m *mockExpenseRepo) GetChosenCategory(ctx context.Context, id string) (string, error) {
+	return "", nil
+}
+
+func (m *mockExpenseRepo) ChooseCategory(ctx context.Context, id, category string) error {
+	return nil
+}
+
 func (m *mockExpenseRepo) IsOpenSuggestion(ctx context.Context, id string) (bool, error) {
 	return false, nil
 }

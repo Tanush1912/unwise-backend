@@ -2,7 +2,8 @@ SET lock_timeout = '5s';
 
 -- The last guard against wrong sums, whatever part of the app writes a bill: what people paid and
 -- what they owe must be exactly the total. Checked at the end of a transaction, because a bill is
--- written in parts.
+-- written in parts. The other two tables have a migration each: one transaction that waits for
+-- several of these tables can end in a deadlock with someone who is just joining a group.
 CREATE FUNCTION check_bill_adds_up() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     bill expenses%ROWTYPE;
@@ -23,8 +24,4 @@ BEGIN
 END $$;
 
 CREATE CONSTRAINT TRIGGER bill_adds_up AFTER INSERT OR UPDATE OF total_amount ON expenses
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_bill_adds_up();
-CREATE CONSTRAINT TRIGGER splits_add_up AFTER INSERT OR UPDATE OR DELETE ON expense_splits
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_bill_adds_up();
-CREATE CONSTRAINT TRIGGER payers_add_up AFTER INSERT OR UPDATE OR DELETE ON expense_payers
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_bill_adds_up();

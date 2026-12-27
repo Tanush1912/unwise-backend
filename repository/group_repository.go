@@ -318,7 +318,7 @@ func (r *groupRepository) SetDefaultSplit(ctx context.Context, groupID string, s
 // GetCouples only has an entry for groups with couples.
 func (r *groupRepository) GetCouples(ctx context.Context, groupIDs []string) (map[string][][]string, error) {
 	rows, err := r.getQuerier().Query(ctx, `
-		SELECT id, couples, ARRAY(SELECT user_id FROM group_members WHERE group_id = g.id)::TEXT[] FROM groups g WHERE id = ANY($1) AND couples <> '[]'`, groupIDs)
+		SELECT id, couples, ARRAY(SELECT m.user_id FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = g.id AND (u.is_placeholder OR u.email IS NOT NULL))::TEXT[] FROM groups g WHERE id = ANY($1) AND couples <> '[]'`, groupIDs)
 	if err != nil {
 		return nil, fmt.Errorf("getting couples: %w", err)
 	}
@@ -328,7 +328,7 @@ func (r *groupRepository) GetCouples(ctx context.Context, groupIDs []string) (ma
 	var free []string
 	if _, err := pgx.ForEachRow(rows, []any{&id, &pairs, &free}, func() error {
 		for _, pair := range pairs {
-			// Money must never go to someone who has left, or to one person in two couples. Someone
+			// Money must never go to someone who has left or deleted their account, or to one person in two couples. Someone
 			// who joined as their partner's guest is not a couple any more either.
 			if len(pair) == 2 && pair[0] != pair[1] && slices.Contains(free, pair[0]) && slices.Contains(free, pair[1]) {
 				couples[id] = append(couples[id], pair)

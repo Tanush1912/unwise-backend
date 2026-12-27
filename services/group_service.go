@@ -272,14 +272,26 @@ func (s *groupService) Delete(ctx context.Context, groupID, userID string) error
 		if len(settlementsFor(couples.combine(balances, userID))) > 0 {
 			return apperrors.CannotDeleteGroupWithDebts()
 		}
-		if len(settlementsFor(balances)) > 0 {
-			return apperrors.InvalidRequest("A couple in this group owes each other money. Separate them in the group settings first, or settle up.")
+		// Each balance by itself: an old bill that does not add up leaves money that nobody owes.
+		if hasBalance(balances) {
+			return apperrors.InvalidRequest("Two people in this group still owe each other money. If they are a couple, separate them in the group settings first.")
 		}
 		if err := groupRepo.Delete(ctx, groupID); err != nil {
 			return apperrors.DatabaseError("deleting group", err)
 		}
 		return nil
 	})
+}
+
+func hasBalance(balances map[string]map[string]float64) bool {
+	for _, currencies := range balances {
+		for _, amount := range currencies {
+			if math.Abs(amount) >= 0.005 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *groupService) AddMember(ctx context.Context, groupID, userID, newMemberEmail string) error {

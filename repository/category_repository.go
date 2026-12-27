@@ -66,14 +66,6 @@ func (r *CategoryRepository) ByGroup(ctx context.Context, groupID string) (map[s
 	return categories, nil
 }
 
-// Choose leaves updated_at alone, so that it does not get in the way of someone editing the bill.
-func (r *CategoryRepository) Choose(ctx context.Context, expenseID, category string) error {
-	if _, err := r.db.Pool.Exec(ctx, `UPDATE expenses SET spent_on = $2, spent_on_chosen_at = NOW() WHERE id = $1`, expenseID, category); err != nil {
-		return fmt.Errorf("choosing category: %w", err)
-	}
-	return nil
-}
-
 // Spending returns the bills since a date that this person paid for or had a share of, in the
 // groups they are in now.
 func (r *CategoryRepository) Spending(ctx context.Context, userID, since string) ([]models.SpendingBill, error) {

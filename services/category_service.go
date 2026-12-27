@@ -87,7 +87,7 @@ func (s *CategoryService) Choose(ctx context.Context, expenseID, userID, categor
 	if !slices.Contains(Categories, category) || expense.Category != models.TransactionCategoryExpense {
 		return apperrors.InvalidRequest("Unknown category.")
 	}
-	if err := s.repo.Choose(ctx, expenseID, category); err != nil {
+	if err := s.expenseRepo.ChooseCategory(ctx, expenseID, category); err != nil {
 		return apperrors.DatabaseError("choosing category", err)
 	}
 	return nil

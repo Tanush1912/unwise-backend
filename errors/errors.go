@@ -455,6 +455,11 @@ func IsDuplicateError(err error) bool {
 	return contains(errStr, "duplicate key") || contains(errStr, "unique constraint")
 }
 
+// IsCheckViolation is also true for a bill that the database refused because it does not add up.
+func IsCheckViolation(err error) bool {
+	return err != nil && (contains(err.Error(), "SQLSTATE 23514") || contains(err.Error(), "check constraint"))
+}
+
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsHelper(s, substr))
 }

@@ -151,6 +151,8 @@ type ExpenseVersion struct {
 	ServiceCharge   float64             `json:"service_charge"`
 	ReceiptImageURL *string             `json:"receipt_image_url"`
 	RecurringID     *string             `json:"recurring_id,omitempty"`
+	// ChosenCategory is only there on a deleted bill, to put it back with it.
+	ChosenCategory string `json:"chosen_category,omitempty"`
 }
 
 // Expense makes a new bill that looks like this version.
@@ -330,6 +332,8 @@ type ReceiptParseResult struct {
 	Total         float64           `json:"total"`
 	Currency      string            `json:"currency"`
 	Place         string            `json:"place"`
+	// Rounding is what the bill itself says it was rounded by.
+	Rounding float64 `json:"rounding"`
 	// Unsure means that what is printed does not explain the total, so a person has to look.
 	Unsure bool `json:"unsure,omitempty"`
 }

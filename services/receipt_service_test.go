@@ -58,9 +58,12 @@ func TestExplainsTotal(t *testing.T) {
 		scan models.ReceiptParseResult
 		want bool
 	}{
-		{"tax on top", models.ReceiptParseResult{Items: items, Adjustments: gst, Subtotal: 2235, Total: 2347}, true},
+		{"tax on top", models.ReceiptParseResult{Items: items, Adjustments: gst, Subtotal: 2235, Total: 2347, Currency: "INR"}, true},
 		{"the subtotal taken for the total", models.ReceiptParseResult{Items: items, Adjustments: gst, Subtotal: 2235, Total: 2235}, false},
 		{"prices with tax, and the bill says so", models.ReceiptParseResult{Items: items, Adjustments: gst, Subtotal: 2123.25, Total: 2235}, true},
+		{"cents of tax missing", models.ReceiptParseResult{Items: []models.ReceiptItemData{{Name: "Tea", Price: 10}}, Adjustments: []models.Adjustment{{Kind: "tax", Amount: 0.8}}, Subtotal: 10, Total: 10, Currency: "USD"}, false},
+		{"rounded down without a word", models.ReceiptParseResult{Items: []models.ReceiptItemData{{Name: "Tea", Price: 10.4}}, Total: 10, Currency: "INR"}, true},
+		{"rounded, and the bill says so", models.ReceiptParseResult{Items: []models.ReceiptItemData{{Name: "Tea", Price: 10.8}}, Total: 10, Rounding: -0.8, Currency: "USD"}, true},
 		{"no tax at all", models.ReceiptParseResult{Items: items, Total: 2235}, true},
 		{"an item is missing", models.ReceiptParseResult{Items: items[:1], Total: 2235}, false},
 		{"no total", models.ReceiptParseResult{Items: items}, false},

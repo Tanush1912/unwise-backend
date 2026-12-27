@@ -32,6 +32,7 @@ Return ONLY valid JSON in this format:
   "cgst": number,
   "sgst": number,
   "service_charge": number,
+  "rounding": number,
   "total": number,
   "currency": "string",
   "place": "string"
@@ -52,6 +53,7 @@ Adjustments are everything else that changes what is paid, one for each line pri
 
 The rest:
 - "total" is the final amount to pay, printed last or largest, after all taxes, charges, discounts and rounding. Words for it are Grand Total, Net Payable, Amount Due, Bill Amount. A line called Total that comes before the taxes is the subtotal.
+- "rounding" is what a line such as "Round off" says, negative if it lowers the total. It is 0 without such a line.
 - "tax" is the sum of all taxes. Anything that is not on the bill is 0.
 - "currency" is the ISO 4217 code of the bill, such as "THB". Use the symbol, language, address and tax names. If it is still unclear, set it to "".
 - "place" is the name of the shop or restaurant and its area or town, in normal capitals, such as "Fisherman's Wharf, Cavelossim". Leave out street, postcode, phone and tax numbers. If there is no name, set it to "".
@@ -94,8 +96,15 @@ func (s *receiptService) ParseReceipt(ctx context.Context, imageData io.Reader) 
 	return receipt, nil
 }
 
-// printedRounding is how much bills round their total.
-const printedRounding = 1
+// smallMoney is where shops round to a whole amount without saying so. Lists the currencies of
+// which half a unit is worth next to nothing. Keep in sync with lib/bill.ts of the site.
+var smallMoney = map[string]bool{"INR": true, "PKR": true, "BDT": true, "LKR": true, "NPR": true, "BTN": true, "MUR": true, "THB": true, "PHP": true, "TWD": true, "RUB": true, "KES": true, "TZS": true, "NGN": true, "EGP": true, "CZK": true, "SEK": true, "NOK": true, "DKK": true}
+
+// isRounding reports whether a gap between what a bill lists and its total is only rounding.
+func isRounding(gap, total float64, currency string) bool {
+	gap = math.Abs(gap)
+	return gap < 0.0501 || (smallMoney[currency] || wholeUnitCurrencies[currency]) && total == math.Trunc(total) && gap < 0.5001
+}
 
 // explainsTotal checks a scan with the bill's own numbers. A tax that is printed but not part of the
 // sum is only fine when the bill also says so: what it lists without tax, and the tax, make the total.
@@ -117,8 +126,8 @@ func explainsTotal(r *models.ReceiptParseResult) bool {
 	if len(r.Adjustments) == 0 {
 		tax, other = r.Tax, r.ServiceCharge
 	}
-	isTotal := func(sum float64) bool { return math.Abs(sum-r.Total) <= printedRounding }
-	isIncluded := isTotal(items+other) && r.Subtotal > 0 && r.Subtotal < items+other-printedRounding && isTotal(r.Subtotal+tax)
+	isTotal := func(sum float64) bool { return isRounding(sum+r.Rounding-r.Total, r.Total, r.Currency) }
+	isIncluded := isTotal(items+other) && r.Subtotal > 0 && !isTotal(r.Subtotal) && r.Subtotal < items+other && isTotal(r.Subtotal+tax)
 	return r.Total > 0 && (isTotal(items+other+tax) || isIncluded)
 }
 
