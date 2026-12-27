@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -103,14 +104,27 @@ func (s *explanationService) ExplainTransaction(ctx context.Context, transaction
 		}
 	}
 
+	couples, err := loadCouples(ctx, s.groupRepo, expense.GroupID)
+	if err != nil {
+		return nil, err
+	}
 	before, after := balancesAround(transactions, transactionID, expense.Currency)
+	before, after = couples.together(before, userID), couples.together(after, userID)
+	bill := describe(expense, names)
+	// Who pays whom is the same as in the balances: a couple is one of the two there.
+	single := maps.Clone(names)
+	for id := range after {
+		if partner := couples.partnerOf(id); partner != "" {
+			names[id] = coupleName(single[id], single[partner])
+		}
+	}
 	result := &models.DebtExplanation{
 		TransactionID: transactionID,
 		Before:        debtEdges(calculateSettlementsForCurrency(before, expense.Currency), names),
 		After:         debtEdges(calculateSettlementsForCurrency(after, expense.Currency), names),
 	}
 
-	prompt := fmt.Sprintf(explainPrompt, describe(expense, names), describeTotals(before, after, names, expense.Currency), describeDebts(result.Before), describeDebts(result.After))
+	prompt := fmt.Sprintf(explainPrompt, bill, describeTotals(before, after, names, expense.Currency), describeDebts(result.Before), describeDebts(result.After))
 	// The key covers everything the text is based on, so editing an earlier expense, renaming
 	// someone or improving the prompt all lead to a fresh explanation.
 	sum := sha256.Sum256([]byte(prompt))

@@ -73,21 +73,24 @@ func (c *apiClient) restUpsert(table string, rows []map[string]interface{}) erro
 }
 
 func (c *apiClient) restPost(table string, rows []map[string]interface{}, upsert bool) error {
-	jsonData, err := json.Marshal(rows)
+	if upsert {
+		return c.post(table, rows, "return=minimal,resolution=merge-duplicates")
+	}
+	return c.post(table, rows, "return=minimal")
+}
+
+func (c *apiClient) post(path string, body any, prefer string) error {
+	jsonData, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("%s/rest/v1/%s", c.baseURL, table)
+	url := fmt.Sprintf("%s/rest/v1/%s", c.baseURL, path)
 	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return err
 	}
 	c.setHeaders(req)
-	if upsert {
-		req.Header.Set("Prefer", "return=minimal,resolution=merge-duplicates")
-	} else {
-		req.Header.Set("Prefer", "return=minimal")
-	}
+	req.Header.Set("Prefer", prefer)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err
@@ -95,7 +98,7 @@ func (c *apiClient) restPost(table string, rows []map[string]interface{}, upsert
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("INSERT %s: status %d: %s", table, resp.StatusCode, string(body))
+		return fmt.Errorf("INSERT %s: status %d: %s", path, resp.StatusCode, string(body))
 	}
 	return nil
 }
@@ -373,13 +376,6 @@ func seedDemoExpenses(c *apiClient) error {
 		})
 	}
 
-	if err := c.restInsert("expenses", expenseRows); err != nil {
-		return fmt.Errorf("expenses: %w", err)
-	}
-	if err := c.restInsert("expense_payers", payerRows); err != nil {
-		return fmt.Errorf("expense_payers: %w", err)
-	}
-
 	// --- Splits ---
 	var splitRows []map[string]interface{}
 
@@ -445,8 +441,8 @@ func seedDemoExpenses(c *apiClient) error {
 		}
 	}
 
-	if err := c.restInsert("expense_splits", splitRows); err != nil {
-		return fmt.Errorf("expense_splits: %w", err)
+	if err := c.post("rpc/add_bills", map[string]any{"bills": expenseRows, "payers": payerRows, "splits": splitRows}, "return=minimal"); err != nil {
+		return fmt.Errorf("bills: %w", err)
 	}
 
 	// --- Receipt items for Groceries (expense 1) ---

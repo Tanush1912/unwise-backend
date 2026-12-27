@@ -13,7 +13,7 @@ BEGIN
     -- everything on them, are not found. Two from January 2026 never added up, and must not keep a
     -- guest on them from joining. They are checked once someone changes them.
     FOR bill IN
-        SELECT * FROM expenses WHERE id IN (to_jsonb(OLD) ->> key, to_jsonb(NEW) ->> key) AND updated_at >= '2026-12-01'
+        SELECT * FROM expenses WHERE id IN (to_jsonb(OLD) ->> key, to_jsonb(NEW) ->> key) AND updated_at >= '2026-12-01 00:00+00'
     LOOP
         IF bill.total_amount <> (SELECT COALESCE(SUM(amount), 0) FROM expense_splits WHERE expense_id = bill.id)
            OR bill.total_amount <> (SELECT COALESCE(SUM(amount_paid), 0) FROM expense_payers WHERE expense_id = bill.id) THEN
