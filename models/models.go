@@ -330,6 +330,8 @@ type ReceiptParseResult struct {
 	Total         float64           `json:"total"`
 	Currency      string            `json:"currency"`
 	Place         string            `json:"place"`
+	// Unsure means that what is printed does not explain the total, so a person has to look.
+	Unsure bool `json:"unsure,omitempty"`
 }
 
 type ReceiptItemData struct {
