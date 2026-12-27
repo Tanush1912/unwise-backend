@@ -120,6 +120,8 @@ func (r *userRepository) Anonymize(ctx context.Context, id string) error {
 		`DELETE FROM comment_reactions WHERE user_id = $1`,
 		`DELETE FROM comments WHERE user_id = $1`,
 		`DELETE FROM friends WHERE user_id = $1 OR friend_id = $1`,
+		// They stay in their groups, so that old bills keep adding up, but nothing new is on them.
+		`UPDATE recurring_bills SET problem = 'Someone on this bill has deleted their account.' WHERE bill::TEXT LIKE '%' || $1 || '%'`,
 	}
 	for _, query := range queries {
 		if _, err := r.getQuerier().Exec(ctx, query, id); err != nil {

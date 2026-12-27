@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
 
 	"unwise-backend/services"
@@ -10,10 +11,12 @@ import (
 
 type RecurringHandlers struct {
 	recurringService *services.RecurringService
+	// groupByCode finds the group behind a link.
+	groupByCode func(ctx context.Context, code string) (string, error)
 }
 
-func NewRecurringHandlers(recurringService *services.RecurringService) *RecurringHandlers {
-	return &RecurringHandlers{recurringService: recurringService}
+func NewRecurringHandlers(recurringService *services.RecurringService, groupByCode func(ctx context.Context, code string) (string, error)) *RecurringHandlers {
+	return &RecurringHandlers{recurringService: recurringService, groupByCode: groupByCode}
 }
 
 // AddDue adds repeated bills whose day has come before anyone looks at the group. Without a group
@@ -22,6 +25,11 @@ func (h *RecurringHandlers) AddDue(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if groupID := chi.URLParam(r, "groupID"); groupID != "" {
 			h.recurringService.AddDue(r.Context(), groupID, "")
+		} else if code := chi.URLParam(r, "code"); code != "" {
+			// A wrong code is for the page itself to complain about.
+			if groupID, err := h.groupByCode(r.Context(), code); err == nil {
+				h.recurringService.AddDue(r.Context(), groupID, "")
+			}
 		} else if userID, err := getUserID(r); err == nil {
 			h.recurringService.AddDue(r.Context(), "", userID)
 		}

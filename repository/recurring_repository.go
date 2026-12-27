@@ -86,6 +86,11 @@ func (r *RecurringRepository) SetProblem(ctx context.Context, id, problem string
 // Add reports false when the bill repeats already.
 func (r *RecurringRepository) Add(ctx context.Context, b models.RecurringBill, expenseID string) (isAdded bool, err error) {
 	err = r.db.WithTx(ctx, func(q database.Querier) error {
+		// The group first, like everything else that changes a bill. It also makes two people who
+		// repeat the same bill go one after the other.
+		if _, err := q.Exec(ctx, `SELECT 1 FROM groups WHERE id = $1 FOR UPDATE`, b.GroupID); err != nil {
+			return fmt.Errorf("locking group: %w", err)
+		}
 		tag, err := q.Exec(ctx, `
 			UPDATE expenses SET recurring_id = $1 WHERE id = $2
 			AND NOT EXISTS (SELECT 1 FROM recurring_bills WHERE id = expenses.recurring_id)`, b.ID, expenseID)
@@ -107,9 +112,9 @@ func (r *RecurringRepository) Add(ctx context.Context, b models.RecurringBill, e
 }
 
 // SetBill changes what the next bills look like. When there was a problem, it starts again from
-// the given date.
+// the given date. Otherwise the date is left alone, because a bill can be added at this moment.
 func (r *RecurringRepository) SetBill(ctx context.Context, id string, bill *models.ExpenseVersion, next time.Time) error {
-	if _, err := r.db.Pool.Exec(ctx, `UPDATE recurring_bills SET bill = $2, next_on = $3, problem = '' WHERE id = $1`, id, bill, next); err != nil {
+	if _, err := r.db.Pool.Exec(ctx, `UPDATE recurring_bills SET bill = $2, next_on = CASE WHEN problem = '' THEN next_on ELSE $3 END, problem = '' WHERE id = $1`, id, bill, next); err != nil {
 		return fmt.Errorf("changing recurring bill: %w", err)
 	}
 	return nil

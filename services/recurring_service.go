@@ -22,6 +22,8 @@ const (
 	maxMissedBills = 12
 	// billHour is when a repeated bill says it was paid.
 	billHour = 9
+	// addDueWithin is how long a page waits for this. What is left is added the next time.
+	addDueWithin = 2 * time.Second
 )
 
 type RecurringService struct {
@@ -72,6 +74,8 @@ func today(now time.Time, timeZone string) (time.Time, error) {
 // someone looks, so there is nothing that has to run in the background. It never fails a request:
 // whatever goes wrong is tried again the next time.
 func (s *RecurringService) AddDue(ctx context.Context, groupID, userID string) {
+	ctx, cancel := context.WithTimeout(ctx, addDueWithin)
+	defer cancel()
 	now := time.Now()
 	// The date is ahead of UTC by up to 14 hours in some places.
 	due, err := s.recurringRepo.Due(ctx, groupID, userID, now.UTC().Add(14*time.Hour))
@@ -83,6 +87,9 @@ func (s *RecurringService) AddDue(ctx context.Context, groupID, userID string) {
 		date, err := today(now, bill.TimeZone)
 		if err != nil {
 			zap.L().Error("Unknown time zone of a recurring bill", zap.String("id", bill.ID), zap.Error(err))
+			continue
+		}
+		if bill.NextOn.After(date) {
 			continue
 		}
 		for range maxMissedBills {
