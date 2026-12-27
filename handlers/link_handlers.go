@@ -25,6 +25,7 @@ func NewLinkHandlers(linkService *services.LinkService) *LinkHandlers {
 func (h *LinkHandlers) RegisterPublicRoutes(r chi.Router, addDue func(http.Handler) http.Handler) {
 	r.With(addDue).Get("/groups/{code}", h.getSharedGroup)
 	r.Post("/groups/{code}/suggestions", h.suggest)
+	r.Post("/groups/{code}/bills/{expenseID}/claim", h.claim)
 	r.Get("/friends/{code}", h.getSharedProfile)
 }
 
@@ -32,6 +33,8 @@ func (h *LinkHandlers) RegisterRoutes(r chi.Router) {
 	r.Post("/groups/{groupID}/link", h.groupCode)
 	r.Get("/groups/{groupID}/suggestions", h.getSuggestions)
 	r.Delete("/groups/{groupID}/suggestions/{suggestionID}", h.deleteSuggestion)
+	r.Get("/groups/{groupID}/claims", h.getClaims)
+	r.Delete("/groups/{groupID}/claims/{expenseID}/{guestID}", h.deleteClaim)
 	r.Post("/user/link", h.friendCode)
 	r.Post("/links/groups/{code}/join", h.joinGroup)
 	r.Post("/links/friends/{code}", h.addFriend)
@@ -70,6 +73,36 @@ func (h *LinkHandlers) suggest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := h.linkService.Suggest(r.Context(), chi.URLParam(r, "code"), suggestion)
+	respond(w, map[string]bool{"success": true}, err)
+}
+
+func (h *LinkHandlers) claim(w http.ResponseWriter, r *http.Request) {
+	var claim models.ItemClaim
+	if err := decodeOptional(r, &claim); err != nil {
+		handleError(w, err)
+		return
+	}
+	claim.ExpenseID = chi.URLParam(r, "expenseID")
+	respond(w, map[string]bool{"success": true}, h.linkService.Claim(r.Context(), chi.URLParam(r, "code"), claim))
+}
+
+func (h *LinkHandlers) getClaims(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	claims, err := h.linkService.Claims(r.Context(), chi.URLParam(r, "groupID"), userID)
+	respond(w, claims, err)
+}
+
+func (h *LinkHandlers) deleteClaim(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	err = h.linkService.DeleteClaim(r.Context(), chi.URLParam(r, "groupID"), userID, chi.URLParam(r, "expenseID"), chi.URLParam(r, "guestID"))
 	respond(w, map[string]bool{"success": true}, err)
 }
 

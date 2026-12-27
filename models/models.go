@@ -527,7 +527,7 @@ type MemoryPhoto struct {
 }
 
 // SharedGroup is what anyone with a group's link can see, without signing in. It must never
-// contain email addresses, receipts or comments.
+// contain email addresses, photos or comments.
 type SharedGroup struct {
 	ID        string         `json:"id"`
 	Name      string         `json:"name"`
@@ -559,6 +559,26 @@ type SharedBill struct {
 	IsPayment   bool               `json:"is_payment"`
 	PaidBy      []string           `json:"paid_by"`
 	Shares      map[string]float64 `json:"shares"`
+	// Items are the lines of a receipt, in their order.
+	Items []SharedItem `json:"items,omitempty"`
+	// Claims are the positions of the items that a guest says they had.
+	Claims  map[string][]int `json:"claims,omitempty"`
+	Version time.Time        `json:"version"`
+}
+
+type SharedItem struct {
+	Name   string   `json:"name"`
+	Price  float64  `json:"price"`
+	People []string `json:"people"`
+}
+
+// ItemClaim is what a guest says they had on a bill.
+type ItemClaim struct {
+	ExpenseID   string    `json:"expense_id"`
+	UserID      string    `json:"user_id"`
+	Description string    `json:"description"`
+	Items       []int     `json:"items"`
+	Version     time.Time `json:"version"`
 }
 
 // Suggestion is a bill proposed by someone who follows a group's link without signing in.

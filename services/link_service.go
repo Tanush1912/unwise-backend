@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -139,9 +140,18 @@ func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.Sha
 	for _, debt := range settlementsFor(couples.combine(balances, "")) {
 		shared.Debts = append(shared.Debts, models.DebtEdge{FromUser: debtor(debt.FromUserID), ToUser: debtor(debt.ToUserID), Amount: debt.Amount, Currency: debt.Currency})
 	}
+	receiptItems, err := s.expenseRepo.GetReceiptItemsByGroup(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting receipt items", err)
+	}
+	claims, err := s.linkRepo.Claims(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting claims", err)
+	}
 	for _, t := range transactions {
 		bill := models.SharedBill{
-			ID: t.ID, Description: t.Expense.Description, Amount: t.TotalAmount, Currency: t.Currency, Date: t.Date,
+			Version: t.UpdatedAt,
+			ID:      t.ID, Description: t.Expense.Description, Amount: t.TotalAmount, Currency: t.Currency, Date: t.Date,
 			IsPayment: t.Category != models.TransactionCategoryExpense, PaidBy: []string{}, Shares: map[string]float64{},
 		}
 		// A payment's own text can hold the address of someone without a name.
@@ -153,6 +163,21 @@ func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.Sha
 		}
 		for _, split := range t.Splits {
 			bill.Shares[split.UserID] += split.Amount
+		}
+		for _, item := range receiptItems[t.ID] {
+			line := models.SharedItem{Name: item.Name, Price: item.Price, People: []string{}}
+			for _, assignment := range item.Assignments {
+				line.People = append(line.People, assignment.UserID)
+			}
+			bill.Items = append(bill.Items, line)
+		}
+		for _, claim := range claims {
+			if claim.ExpenseID == t.ID {
+				if bill.Claims == nil {
+					bill.Claims = map[string][]int{}
+				}
+				bill.Claims[claim.UserID] = claim.Items
+			}
 		}
 		shared.Bills = append(shared.Bills, bill)
 	}
@@ -202,6 +227,64 @@ func (s *LinkService) Suggest(ctx context.Context, code string, suggestion model
 	}
 	if !added {
 		return apperrors.InvalidRequest("This group has a lot of suggestions waiting. Ask someone to look at them first.")
+	}
+	return nil
+}
+
+// Claim records what someone who is not signed in had on a receipt. It moves no money by itself.
+func (s *LinkService) Claim(ctx context.Context, code string, claim models.ItemClaim) error {
+	groupID, err := s.groupByCode(ctx, code)
+	if err != nil {
+		return err
+	}
+	members, err := s.groupRepo.GetMembers(ctx, groupID)
+	if err != nil {
+		return apperrors.DatabaseError("getting members", err)
+	}
+	if !slices.ContainsFunc(members, func(m models.User) bool { return m.ID == claim.UserID && m.IsPlaceholder }) {
+		return apperrors.InvalidRequest("Pick who you are first.")
+	}
+	expense, err := s.expenseRepo.GetByID(ctx, claim.ExpenseID)
+	if apperrors.IsNotFoundError(err) || err == nil && expense.GroupID != groupID {
+		return apperrors.ExpenseNotFound()
+	} else if err != nil {
+		return apperrors.DatabaseError("getting expense", err)
+	}
+	slices.Sort(claim.Items)
+	claim.Items = slices.Compact(append([]int{}, claim.Items...))
+	for _, i := range claim.Items {
+		// A line that takes something off belongs to the bill, not to a person.
+		if i < 0 || i >= len(expense.ReceiptItems) || expense.ReceiptItems[i].Price <= 0 {
+			return apperrors.InvalidRequest("This is not on the bill.")
+		}
+	}
+	added, err := s.linkRepo.AddClaim(ctx, groupID, claim)
+	if err != nil {
+		return apperrors.DatabaseError("adding claim", err)
+	}
+	if !added {
+		return apperrors.InvalidRequest("Someone has just changed this bill. Look at it again.")
+	}
+	return nil
+}
+
+func (s *LinkService) Claims(ctx context.Context, groupID, userID string) ([]models.ItemClaim, error) {
+	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
+		return nil, err
+	}
+	claims, err := s.linkRepo.Claims(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting claims", err)
+	}
+	return claims, nil
+}
+
+func (s *LinkService) DeleteClaim(ctx context.Context, groupID, userID, expenseID, guestID string) error {
+	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
+		return err
+	}
+	if err := s.linkRepo.DeleteClaim(ctx, groupID, expenseID, guestID); err != nil {
+		return apperrors.DatabaseError("deleting claim", err)
 	}
 	return nil
 }
