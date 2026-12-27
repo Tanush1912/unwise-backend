@@ -43,6 +43,8 @@ type CreateExpenseRequest struct {
 }
 
 type ReceiptItemRequest struct {
+	// Set when the line was on the bill already.
+	ID         string   `json:"id,omitempty"`
 	Name       string   `json:"name"`
 	Price      float64  `json:"price"`
 	AssignedTo []string `json:"assigned_to"`
@@ -186,6 +188,7 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		receiptItems := make([]models.ReceiptItem, 0, len(req.ReceiptItems))
 		for _, item := range req.ReceiptItems {
 			receiptItem := models.ReceiptItem{
+				ID:    item.ID,
 				Name:  item.Name,
 				Price: item.Price,
 			}
@@ -273,6 +276,7 @@ func readUpdate(r *http.Request) (*models.Expense, []models.ExpenseSplit, error)
 		receiptItems := make([]models.ReceiptItem, 0, len(req.ReceiptItems))
 		for _, item := range req.ReceiptItems {
 			receiptItem := models.ReceiptItem{
+				ID:    item.ID,
 				Name:  item.Name,
 				Price: item.Price,
 			}

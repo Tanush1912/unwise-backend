@@ -360,8 +360,17 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 			return apperrors.DatabaseError("deleting existing receipt items", err)
 		}
 
+		known := map[string]bool{}
+		for _, item := range existing.ReceiptItems {
+			known[item.ID] = true
+		}
 		for i := range expense.ReceiptItems {
-			expense.ReceiptItems[i].ID = uuid.New().String()
+			// A line keeps its ID, so that what a guest picked stays on it.
+			if id := expense.ReceiptItems[i].ID; known[id] {
+				known[id] = false
+			} else {
+				expense.ReceiptItems[i].ID = uuid.New().String()
+			}
 			expense.ReceiptItems[i].Position = i
 			expense.ReceiptItems[i].ExpenseID = expenseID
 			if err := txRepo.CreateReceiptItem(ctx, &expense.ReceiptItems[i]); err != nil {
@@ -376,7 +385,7 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 			}
 		}
 		// Several guests can have said what they had. Saving one of them must not lose the others.
-		if slices.EqualFunc(existing.ReceiptItems, expense.ReceiptItems, func(a, b models.ReceiptItem) bool { return a.Name == b.Name && a.Price == b.Price }) {
+		if slices.EqualFunc(existing.ReceiptItems, expense.ReceiptItems, func(a, b models.ReceiptItem) bool { return a.ID == b.ID && a.Name == b.Name && a.Price == b.Price }) {
 			if err := txRepo.KeepClaims(ctx, expenseID, existing.UpdatedAt); err != nil {
 				return apperrors.DatabaseError("keeping claims", err)
 			}

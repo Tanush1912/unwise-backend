@@ -581,6 +581,8 @@ type ItemClaim struct {
 	Description string    `json:"description"`
 	Items       []int     `json:"items"`
 	Version     time.Time `json:"version"`
+	// SentAt tells it from what they said before or after.
+	SentAt time.Time `json:"sent_at"`
 }
 
 // Suggestion is a bill proposed by someone who follows a group's link without signing in.
