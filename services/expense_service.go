@@ -17,6 +17,7 @@ import (
 )
 
 type ExpenseService interface {
+	Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error)
 	GetByID(ctx context.Context, expenseID, userID string) (*models.Expense, error)
 	GetByGroupID(ctx context.Context, groupID, userID string) ([]models.Expense, error)
 	Create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error)
@@ -453,4 +454,12 @@ func roundToCents(expense *models.Expense, splits []models.ExpenseSplit) {
 	}
 	round(len(expense.Payers), func(i int) *float64 { return &expense.Payers[i].AmountPaid })
 	round(len(splits), func(i int) *float64 { return &splits[i].Amount })
+}
+
+func (s *expenseService) Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error) {
+	results, err := s.expenseRepo.Search(ctx, userID, text, limit)
+	if err != nil {
+		return nil, apperrors.DatabaseError("searching expenses", err)
+	}
+	return results, nil
 }

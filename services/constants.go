@@ -23,4 +23,6 @@ const (
 	AIRateLimit      = 8
 	// PublicRateLimit applies to pages that work without signing in.
 	PublicRateLimit = 60
+	// TabRateLimit is high because everyone at the table shares the same Wi-Fi address.
+	TabRateLimit = 900
 )

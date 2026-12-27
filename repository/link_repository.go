@@ -56,6 +56,13 @@ func (r *LinkRepository) find(ctx context.Context, query, code string) (id strin
 	return id, nil
 }
 
+func (r *LinkRepository) HasOpenTab(ctx context.Context, groupID string) (hasTab bool, err error) {
+	if err := r.db.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tabs WHERE group_id = $1 AND closed_at IS NULL)`, groupID).Scan(&hasTab); err != nil {
+		return false, fmt.Errorf("checking for an open tab: %w", err)
+	}
+	return hasTab, nil
+}
+
 // Suggestions returns the ones that are still open. Accepting one creates an expense with its ID.
 func (r *LinkRepository) Suggestions(ctx context.Context, groupID string) ([]models.Suggestion, error) {
 	rows, err := r.db.Pool.Query(ctx, `

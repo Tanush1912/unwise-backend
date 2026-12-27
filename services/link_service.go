@@ -131,6 +131,9 @@ func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.Sha
 	if shared.Suggestions, err = s.linkRepo.Suggestions(ctx, groupID); err != nil {
 		return nil, apperrors.DatabaseError("getting suggestions", err)
 	}
+	if shared.HasOpenTab, err = s.linkRepo.HasOpenTab(ctx, groupID); err != nil {
+		return nil, apperrors.DatabaseError("checking for an open tab", err)
+	}
 	return shared, nil
 }
 

@@ -443,6 +443,23 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *Handlers) SetDefaultSplit(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	var req struct {
+		Split *models.DefaultSplit `json:"split"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		handleError(w, apperrors.InvalidRequest("Invalid request body. Please provide valid JSON."))
+		return
+	}
+	err = h.groupService.SetDefaultSplit(r.Context(), chi.URLParam(r, "groupID"), userID, req.Split)
+	respond(w, map[string]bool{"success": true}, err)
+}
+
 func (h *Handlers) UpdateDefaultCurrency(w http.ResponseWriter, r *http.Request) {
 	userID, err := getUserID(r)
 	if err != nil {

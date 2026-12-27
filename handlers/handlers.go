@@ -85,6 +85,7 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 		r.Put("/{groupID}", h.UpdateGroup)
 		r.Delete("/{groupID}", h.DeleteGroup)
 		r.Put("/{groupID}/currency", h.UpdateDefaultCurrency)
+		r.Put("/{groupID}/default-split", h.SetDefaultSplit)
 		r.Post("/{groupID}/members", h.AddMember)
 		r.Post("/{groupID}/placeholders", h.AddPlaceholderMember)
 		r.Delete("/{groupID}/members/{userID}", h.RemoveMember)
@@ -96,6 +97,8 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 		r.Get("/{groupID}/settlements", h.GetSettlements)
 		r.Post("/{groupID}/avatar", h.UploadGroupAvatar)
 	})
+
+	r.Get("/search", h.Search)
 
 	r.Route("/expenses", func(r chi.Router) {
 		r.Post("/", h.CreateExpense)

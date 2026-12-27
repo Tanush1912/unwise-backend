@@ -69,7 +69,9 @@ func main() {
 
 	wrappedHandlers := handlers.NewWrappedHandlers(services.NewWrappedService(expenseRepo, groupRepo, rateService))
 
-	linkHandlers := handlers.NewLinkHandlers(services.NewLinkService(repository.NewLinkRepository(db), groupRepo, userRepo, expenseRepo, friendRepo, userService, db))
+	linkService := services.NewLinkService(repository.NewLinkRepository(db), groupRepo, userRepo, expenseRepo, friendRepo, userService, db)
+	linkHandlers := handlers.NewLinkHandlers(linkService)
+	tabHandlers := handlers.NewTabHandlers(services.NewTabService(repository.NewTabRepository(db), groupRepo, linkService, gemini))
 
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 
@@ -125,8 +127,14 @@ func main() {
 	})
 
 	r.Route("/api/public", func(r chi.Router) {
-		r.Use(httprate.LimitByIP(services.PublicRateLimit, 1*time.Minute))
-		linkHandlers.RegisterPublicRoutes(r)
+		r.Group(func(r chi.Router) {
+			r.Use(httprate.LimitByIP(services.PublicRateLimit, 1*time.Minute))
+			linkHandlers.RegisterPublicRoutes(r)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(httprate.LimitByIP(services.TabRateLimit, 1*time.Minute))
+			tabHandlers.RegisterPublicRoutes(r)
+		})
 	})
 
 	r.Route("/api", func(r chi.Router) {
@@ -138,6 +146,7 @@ func main() {
 			r.Post("/groups/{groupID}/assign-items", h.AssignItems)
 			r.Post("/expenses/explain", h.ExplainTransaction)
 			r.Post("/groups/{groupID}/roast", teaHandlers.Roast)
+			tabHandlers.RegisterAIRoutes(r)
 		})
 
 		r.Get("/groups/{groupID}/awards", teaHandlers.GetAwards)
@@ -147,6 +156,7 @@ func main() {
 		h.RegisterRoutes(r)
 		importHandlers.RegisterRoutes(r)
 		linkHandlers.RegisterRoutes(r)
+		tabHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})
 

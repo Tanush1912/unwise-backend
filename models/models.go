@@ -48,6 +48,17 @@ type Group struct {
 	UpdatedAt       time.Time `json:"updated_at" db:"updated_at"`
 	MemberCount     int       `json:"member_count,omitempty" db:"member_count"`
 	Members         []User    `json:"members,omitempty"`
+	// Only filled in when a single group is loaded.
+	DefaultSplit *DefaultSplit `json:"default_split,omitempty"`
+}
+
+// DefaultSplit is how new bills in a group are split unless someone changes it. It stops applying
+// when people join or leave, because nobody decided what their part is.
+type DefaultSplit struct {
+	Method string `json:"method"`
+	// Weights are percentages, shares, or 1 for everyone in an equal split.
+	Weights   map[string]float64 `json:"weights"`
+	MemberIDs []string           `json:"member_ids"`
 }
 
 type TransactionCategory string
@@ -63,6 +74,7 @@ type ExpenseType string
 const (
 	ExpenseTypeEqual       ExpenseType = "EQUAL"
 	ExpenseTypePercentage  ExpenseType = "PERCENTAGE"
+	ExpenseTypeShares      ExpenseType = "SHARES"
 	ExpenseTypeItemized    ExpenseType = "ITEMIZED"
 	ExpenseTypeExactAmount ExpenseType = "EXACT_AMOUNT"
 )
@@ -118,6 +130,7 @@ type ExpenseSplit struct {
 	UserID     string    `json:"user_id" db:"user_id"`
 	Amount     float64   `json:"amount" db:"amount"`
 	Percentage *float64  `json:"percentage,omitempty" db:"percentage"`
+	Shares     *float64  `json:"shares,omitempty" db:"shares"`
 	CreatedAt  time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
 	UserName   string    `json:"user_name,omitempty"`
@@ -362,6 +375,7 @@ type SharedGroup struct {
 	Bills     []SharedBill   `json:"bills"`
 	// Suggestions are still waiting for a member to accept them.
 	Suggestions []Suggestion `json:"suggestions"`
+	HasOpenTab  bool         `json:"has_open_tab"`
 }
 
 type SharedMember struct {
@@ -392,4 +406,41 @@ type Suggestion struct {
 	Amount      float64   `json:"amount"`
 	Currency    string    `json:"currency"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// SearchResult is a bill or payment found in any of the user's groups.
+type SearchResult struct {
+	ID          string  `json:"id"`
+	GroupID     string  `json:"group_id"`
+	GroupName   string  `json:"group_name"`
+	Description string  `json:"description"`
+	Amount      float64 `json:"amount"`
+	Currency    string  `json:"currency"`
+	Date        string  `json:"date"`
+	PaidBy      string  `json:"paid_by"`
+	// Item is the receipt line that matched, when the bill's own name did not.
+	Item string `json:"item,omitempty"`
+}
+
+// Tab is a live count of what people are having while they are out.
+type Tab struct {
+	ID       string         `json:"id"`
+	OpenedAt time.Time      `json:"opened_at"`
+	Tiles    []TabTile      `json:"tiles"`
+	Latest   []TabTap       `json:"latest"`
+	People   []SharedMember `json:"people"`
+}
+
+type TabTile struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Emoji string `json:"emoji"`
+	// Counts holds how many each person had, by user ID.
+	Counts map[string]int `json:"counts"`
+}
+
+type TabTap struct {
+	ID     string `json:"id"`
+	TileID string `json:"tile_id"`
+	UserID string `json:"user_id"`
 }
