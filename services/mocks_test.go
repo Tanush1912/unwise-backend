@@ -87,6 +87,10 @@ func (m *mockExpenseRepo) GetPairwiseBalancesAllFriends(ctx context.Context, use
 	return nil, nil
 }
 
+func (m *mockExpenseRepo) Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error) {
+	return nil, nil
+}
+
 func (m *mockExpenseRepo) WithTx(tx database.Querier) repository.ExpenseRepository { return m }
 
 type mockGroupRepo struct{}
@@ -122,6 +126,9 @@ func (m *mockGroupRepo) GetShownStory(ctx context.Context, groupID string) (stri
 	return "", "", time.Time{}, nil
 }
 func (m *mockGroupRepo) ShowStory(ctx context.Context, groupID, from, to string) error { return nil }
+func (m *mockGroupRepo) SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error {
+	return nil
+}
 func (m *mockGroupRepo) Lock(ctx context.Context, id string) error                     { return nil }
 func (m *mockGroupRepo) Delete(ctx context.Context, id string) error                   { return nil }
 func (m *mockGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {

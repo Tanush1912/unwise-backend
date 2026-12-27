@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"unwise-backend/database"
 	"unwise-backend/models"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type ExpenseRepository interface {
@@ -30,6 +33,7 @@ type ExpenseRepository interface {
 	CreatePayer(ctx context.Context, payer *models.ExpensePayer) error
 	DeletePayers(ctx context.Context, expenseID string) error
 	GetReceiptItems(ctx context.Context, expenseID string) ([]models.ReceiptItem, error)
+	Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error)
 	CreateReceiptItem(ctx context.Context, item *models.ReceiptItem) error
 	GetReceiptItemAssignments(ctx context.Context, receiptItemID string) ([]models.ReceiptItemAssignment, error)
 	CreateReceiptItemAssignment(ctx context.Context, assignment *models.ReceiptItemAssignment) error
@@ -247,7 +251,7 @@ func (r *expenseRepository) Delete(ctx context.Context, id string) error {
 }
 
 func (r *expenseRepository) GetSplits(ctx context.Context, expenseID string) ([]models.ExpenseSplit, error) {
-	query := `SELECT id, expense_id, user_id, amount, percentage, created_at, updated_at
+	query := `SELECT id, expense_id, user_id, amount, percentage, shares, created_at, updated_at
 	          FROM expense_splits WHERE expense_id = $1`
 
 	rows, err := r.getQuerier().Query(ctx, query, expenseID)
@@ -261,7 +265,7 @@ func (r *expenseRepository) GetSplits(ctx context.Context, expenseID string) ([]
 		var split models.ExpenseSplit
 		if err := rows.Scan(
 			&split.ID, &split.ExpenseID, &split.UserID, &split.Amount,
-			&split.Percentage, &split.CreatedAt, &split.UpdatedAt,
+			&split.Percentage, &split.Shares, &split.CreatedAt, &split.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scanning expense split: %w", err)
 		}
@@ -275,11 +279,11 @@ func (r *expenseRepository) GetSplits(ctx context.Context, expenseID string) ([]
 }
 
 func (r *expenseRepository) CreateSplit(ctx context.Context, split *models.ExpenseSplit) error {
-	query := `INSERT INTO expense_splits (id, expense_id, user_id, amount, percentage, created_at, updated_at)
-	          VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`
+	query := `INSERT INTO expense_splits (id, expense_id, user_id, amount, percentage, shares, created_at, updated_at)
+	          VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())`
 
 	_, err := r.getQuerier().Exec(ctx, query,
-		split.ID, split.ExpenseID, split.UserID, split.Amount, split.Percentage,
+		split.ID, split.ExpenseID, split.UserID, split.Amount, split.Percentage, split.Shares,
 	)
 	if err != nil {
 		return fmt.Errorf("creating expense split: %w", err)
@@ -585,6 +589,32 @@ func (r *expenseRepository) GetRecentTransactionsForUser(ctx context.Context, us
 	return expenses, nil
 }
 
+// Search looks at names, receipt items, payers and amounts in every group the user is in.
+func (r *expenseRepository) Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error) {
+	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text) + "%"
+	rows, err := r.getQuerier().Query(ctx, `
+		SELECT e.id, e.group_id, g.name, e.description, e.total_amount, e.currency, e.date_only::TEXT,
+		       COALESCE((SELECT string_agg(u.name, ' and ' ORDER BY u.name) FROM expense_payers p JOIN users u ON u.id = p.user_id WHERE p.expense_id = e.id), ''),
+		       CASE WHEN e.description ILIKE $2 THEN '' ELSE COALESCE((SELECT i.name FROM receipt_items i WHERE i.expense_id = e.id AND i.name ILIKE $2 ORDER BY i.name LIMIT 1), '') END
+		FROM expenses e
+		JOIN group_members m ON m.group_id = e.group_id AND m.user_id = $1
+		JOIN groups g ON g.id = e.group_id
+		WHERE e.description ILIKE $2
+		   OR e.total_amount::TEXT LIKE REPLACE($2, ',', '')
+		   OR EXISTS (SELECT 1 FROM receipt_items i WHERE i.expense_id = e.id AND i.name ILIKE $2)
+		   OR EXISTS (SELECT 1 FROM expense_payers p JOIN users u ON u.id = p.user_id WHERE p.expense_id = e.id AND u.name ILIKE $2)
+		ORDER BY (e.description ILIKE $2) DESC, e.transaction_timestamp DESC
+		LIMIT $3`, userID, pattern, limit)
+	if err != nil {
+		return nil, fmt.Errorf("searching expenses: %w", err)
+	}
+	results, err := pgx.CollectRows(rows, pgx.RowToStructByPos[models.SearchResult])
+	if err != nil {
+		return nil, fmt.Errorf("reading search results: %w", err)
+	}
+	return results, nil
+}
+
 func (r *expenseRepository) GetUserBalanceInGroup(ctx context.Context, groupID, userID string) (float64, error) {
 	query := `SELECT 
 	          COALESCE(SUM(p.amount_paid), 0) - COALESCE(SUM(s.amount), 0) as balance
@@ -669,7 +699,7 @@ func (r *expenseRepository) GetSplitsByExpenseIDs(ctx context.Context, expenseID
 		return make(map[string][]models.ExpenseSplit), nil
 	}
 
-	query := `SELECT id, expense_id, user_id, amount, percentage, created_at, updated_at
+	query := `SELECT id, expense_id, user_id, amount, percentage, shares, created_at, updated_at
 	          FROM expense_splits WHERE expense_id = ANY($1)`
 
 	rows, err := r.getQuerier().Query(ctx, query, expenseIDs)
@@ -681,7 +711,7 @@ func (r *expenseRepository) GetSplitsByExpenseIDs(ctx context.Context, expenseID
 	result := make(map[string][]models.ExpenseSplit)
 	for rows.Next() {
 		var split models.ExpenseSplit
-		if err := rows.Scan(&split.ID, &split.ExpenseID, &split.UserID, &split.Amount, &split.Percentage, &split.CreatedAt, &split.UpdatedAt); err != nil {
+		if err := rows.Scan(&split.ID, &split.ExpenseID, &split.UserID, &split.Amount, &split.Percentage, &split.Shares, &split.CreatedAt, &split.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scanning split: %w", err)
 		}
 		result[split.ExpenseID] = append(result[split.ExpenseID], split)

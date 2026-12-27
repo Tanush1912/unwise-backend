@@ -17,6 +17,7 @@ type GroupRepository interface {
 	Update(ctx context.Context, group *models.Group) error
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
+	SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error
 	GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error)
 	SetTripAnswer(ctx context.Context, groupID string, isOver bool) error
 	GetShownStory(ctx context.Context, groupID string) (from, to string, shownAt time.Time, err error)
@@ -54,10 +55,10 @@ func (r *groupRepository) getQuerier() database.Querier {
 
 func (r *groupRepository) GetByID(ctx context.Context, id string) (*models.Group, error) {
 	var group models.Group
-	query := `SELECT id, name, type, default_currency, avatar_url, created_at, updated_at FROM groups WHERE id = $1`
+	query := `SELECT id, name, type, default_currency, avatar_url, default_split, created_at, updated_at FROM groups WHERE id = $1`
 
 	err := r.getQuerier().QueryRow(ctx, query, id).Scan(
-		&group.ID, &group.Name, &group.Type, &group.DefaultCurrency, &group.AvatarURL, &group.CreatedAt, &group.UpdatedAt,
+		&group.ID, &group.Name, &group.Type, &group.DefaultCurrency, &group.AvatarURL, &group.DefaultSplit, &group.CreatedAt, &group.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("getting group by id: %w", err)
@@ -274,6 +275,15 @@ func (r *groupRepository) IsMember(ctx context.Context, groupID, userID string) 
 		return false, fmt.Errorf("checking membership: %w", err)
 	}
 	return exists, nil
+}
+
+// SetDefaultSplit clears it when the split is nil.
+func (r *groupRepository) SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error {
+	query := `UPDATE groups SET default_split = $1 WHERE id = $2`
+	if _, err := r.getQuerier().Exec(ctx, query, split, groupID); err != nil {
+		return fmt.Errorf("setting default split: %w", err)
+	}
+	return nil
 }
 
 // GetTripAnswer returns a zero time when nobody has answered.

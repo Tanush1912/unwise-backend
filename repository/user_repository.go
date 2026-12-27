@@ -224,7 +224,7 @@ func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, ta
 		 FROM expense_payers p WHERE p.user_id = $1 AND t.user_id = $2 AND t.expense_id = p.expense_id`,
 		`DELETE FROM expense_payers p USING expense_payers t WHERE p.user_id = $1 AND t.user_id = $2 AND t.expense_id = p.expense_id`,
 		`UPDATE expense_payers SET user_id = $2 WHERE user_id = $1`,
-		`UPDATE expense_splits t SET amount = t.amount + p.amount, percentage = t.percentage + p.percentage
+		`UPDATE expense_splits t SET amount = t.amount + p.amount, percentage = t.percentage + p.percentage, shares = t.shares + p.shares
 		 FROM expense_splits p WHERE p.user_id = $1 AND t.user_id = $2 AND t.expense_id = p.expense_id`,
 		`DELETE FROM expense_splits p USING expense_splits t WHERE p.user_id = $1 AND t.user_id = $2 AND t.expense_id = p.expense_id`,
 		`UPDATE expense_splits SET user_id = $2 WHERE user_id = $1`,
@@ -233,6 +233,7 @@ func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, ta
 		`UPDATE receipt_item_assignments SET user_id = $2 WHERE user_id = $1`,
 		`UPDATE expenses SET paid_by_user_id = $2 WHERE paid_by_user_id = $1`,
 		`UPDATE suggestions SET paid_by = $2 WHERE paid_by = $1`,
+		`UPDATE groups SET default_split = REPLACE(default_split::TEXT, $1, $2)::JSONB WHERE default_split::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE suggestions SET suggested_by = $2 WHERE suggested_by = $1`,
 	}
 	for _, query := range queries {

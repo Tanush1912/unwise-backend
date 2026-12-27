@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
@@ -323,4 +324,22 @@ func (h *Handlers) DeleteExpense(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, map[string]string{"message": "Expense deleted successfully"})
+}
+
+const maxSearchResults = 50
+
+// Search finds bills in all of the user's groups.
+func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	text := strings.TrimSpace(r.URL.Query().Get("q"))
+	if utf8.RuneCountInString(text) < 2 {
+		respondJSON(w, http.StatusOK, []models.SearchResult{})
+		return
+	}
+	results, err := h.expenseService.Search(r.Context(), userID, text, maxSearchResults)
+	respond(w, results, err)
 }

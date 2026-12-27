@@ -24,6 +24,7 @@ type GroupService interface {
 	Update(ctx context.Context, groupID, userID string, name string) (*models.Group, error)
 	UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error)
 	UpdateDefaultCurrency(ctx context.Context, groupID, userID, currency string) (*models.Group, error)
+	SetDefaultSplit(ctx context.Context, groupID, userID string, split *models.DefaultSplit) error
 	Delete(ctx context.Context, groupID, userID string) error
 	AddMember(ctx context.Context, groupID, userID, newMemberEmail string) error
 	AddPlaceholderMember(ctx context.Context, groupID, userID, name string) error
@@ -202,6 +203,48 @@ func (s *groupService) UpdateDefaultCurrency(ctx context.Context, groupID, userI
 	}
 
 	return s.groupRepo.GetByID(ctx, groupID)
+}
+
+// SetDefaultSplit saves how new bills are split, or forgets it when the split is nil.
+func (s *groupService) SetDefaultSplit(ctx context.Context, groupID, userID string, split *models.DefaultSplit) error {
+	if err := s.requireMembership(ctx, groupID, userID); err != nil {
+		return err
+	}
+	if split != nil {
+		members, err := s.groupRepo.GetMembers(ctx, groupID)
+		if err != nil {
+			return apperrors.DatabaseError("getting members", err)
+		}
+		split.MemberIDs = []string{}
+		for _, member := range members {
+			split.MemberIDs = append(split.MemberIDs, member.ID)
+		}
+		if !isValidDefaultSplit(split) {
+			return apperrors.InvalidRequest("This split cannot be saved for new bills.")
+		}
+	}
+	if err := s.groupRepo.SetDefaultSplit(ctx, groupID, split); err != nil {
+		return apperrors.DatabaseError("setting default split", err)
+	}
+	return nil
+}
+
+func isValidDefaultSplit(split *models.DefaultSplit) bool {
+	total := 0.0
+	for id, weight := range split.Weights {
+		// Written so that it also refuses NaN.
+		if !(weight > 0 && weight <= 10000) || !slices.Contains(split.MemberIDs, id) {
+			return false
+		}
+		total += weight
+	}
+	switch split.Method {
+	case "equally", "shares":
+		return total > 0
+	case "percentage":
+		return math.Abs(total-100) < 0.005
+	}
+	return false
 }
 
 func (s *groupService) Delete(ctx context.Context, groupID, userID string) error {
