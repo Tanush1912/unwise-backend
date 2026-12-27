@@ -23,6 +23,7 @@ type ExpenseRepository interface {
 	GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error)
 	Create(ctx context.Context, expense *models.Expense) error
 	IsIDTaken(ctx context.Context, id, groupID string) (bool, error)
+	IsOpenSuggestion(ctx context.Context, id string) (bool, error)
 	CloseTab(ctx context.Context, id, groupID string) (version int, err error)
 	Update(ctx context.Context, expense *models.Expense) (bool, error)
 	GetExplanation(ctx context.Context, id, key string) (string, error)
@@ -198,6 +199,14 @@ func (r *expenseRepository) IsIDTaken(ctx context.Context, id, groupID string) (
 		return false, fmt.Errorf("checking expense ID: %w", err)
 	}
 	return isTaken, nil
+}
+
+// IsOpenSuggestion reports whether someone is still being asked about this bill.
+func (r *expenseRepository) IsOpenSuggestion(ctx context.Context, id string) (isOpen bool, err error) {
+	if err = r.getQuerier().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM suggestions WHERE id = $1)`, id).Scan(&isOpen); err != nil {
+		return false, fmt.Errorf("checking suggestion: %w", err)
+	}
+	return isOpen, nil
 }
 
 // CloseTab closes the tab that an expense is made from, if it is one, and returns its version. Locking it first keeps out taps that arrive at the same moment.
