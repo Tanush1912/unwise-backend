@@ -74,7 +74,7 @@ func (r *userRepository) GetKnown(ctx context.Context, userID, id string) (*mode
 func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	var user models.User
 	query := `SELECT id, COALESCE(email, ''), name, avatar_url, is_placeholder, claimed_by, claimed_at, created_at, updated_at 
-	          FROM users WHERE email = $1`
+	          FROM users WHERE LOWER(email) = LOWER($1) ORDER BY email = $1 DESC LIMIT 1`
 
 	err := r.getQuerier().QueryRow(ctx, query, email).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarURL, &user.IsPlaceholder,

@@ -60,6 +60,15 @@ func (c couples) combine(balances map[string]map[string]float64, viewerID string
 	return combined
 }
 
+// together adds up the balances of every couple in one currency.
+func (c couples) together(balances map[string]float64, viewerID string) map[string]float64 {
+	combined := make(map[string]float64)
+	for userID, amount := range balances {
+		combined[c.standIn(userID, viewerID)] += amount
+	}
+	return combined
+}
+
 // loadCouples leaves out pairs that became one person when someone joined as their partner's guest.
 func loadCouples(ctx context.Context, groupRepo repository.GroupRepository, groupID string) (couples, error) {
 	pairs, err := groupRepo.GetCouples(ctx, []string{groupID})
