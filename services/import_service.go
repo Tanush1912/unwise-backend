@@ -271,14 +271,14 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 
 		for i, row := range rows {
 			if strings.ToLower(row.Category) == "payment" {
-				err := s.importPaymentRow(ctx, txExpenseRepo, groupID, row, resolvedMapping)
+				err := s.importPaymentRow(ctx, txExpenseRepo, groupID, userID, row, resolvedMapping)
 				if err != nil {
 					result.Errors = append(result.Errors, fmt.Sprintf("Row %d: %v", i+2, err))
 					continue
 				}
 				result.ImportedPayments++
 			} else {
-				err := s.importExpenseRow(ctx, txExpenseRepo, groupID, row, resolvedMapping)
+				err := s.importExpenseRow(ctx, txExpenseRepo, groupID, userID, row, resolvedMapping)
 				if err != nil {
 					result.Errors = append(result.Errors, fmt.Sprintf("Row %d: %v", i+2, err))
 					continue
@@ -398,7 +398,7 @@ func checkMapping(csvMembers []string, memberMapping map[string]*string, members
 	return nil
 }
 
-func (s *importService) importExpenseRow(ctx context.Context, repo repository.ExpenseRepository, groupID string, row SplitwiseRow, memberMapping map[string]string) error {
+func (s *importService) importExpenseRow(ctx context.Context, repo repository.ExpenseRepository, groupID, importerID string, row SplitwiseRow, memberMapping map[string]string) error {
 	expenseID := uuid.New().String()
 	cents := func(amount float64) int { return int(math.Round(amount * RoundingFactor)) }
 
@@ -475,10 +475,10 @@ func (s *importService) importExpenseRow(ctx context.Context, repo repository.Ex
 		}
 	}
 
-	return nil
+	return recordChange(ctx, repo, "added", importerID, expense, nil, versionOf(expense, splits))
 }
 
-func (s *importService) importPaymentRow(ctx context.Context, repo repository.ExpenseRepository, groupID string, row SplitwiseRow, memberMapping map[string]string) error {
+func (s *importService) importPaymentRow(ctx context.Context, repo repository.ExpenseRepository, groupID, importerID string, row SplitwiseRow, memberMapping map[string]string) error {
 	expenseID := uuid.New().String()
 
 	var payerID, receiverID string
@@ -540,5 +540,6 @@ func (s *importService) importPaymentRow(ctx context.Context, repo repository.Ex
 		return fmt.Errorf("creating payment split: %w", err)
 	}
 
-	return nil
+	expense.Payers = []models.ExpensePayer{payer}
+	return recordChange(ctx, repo, "added", importerID, expense, nil, versionOf(expense, []models.ExpenseSplit{split}))
 }

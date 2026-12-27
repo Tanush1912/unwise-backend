@@ -125,6 +125,61 @@ type Expense struct {
 	TabTaps *int `json:"-"`
 }
 
+// ExpenseVersion is a whole bill at one moment. Lists of people are lists and not maps, because
+// someone who takes over a guest's place can then be on one twice.
+type ExpenseVersion struct {
+	Description     string              `json:"description"`
+	Amount          float64             `json:"amount"`
+	Currency        string              `json:"currency"`
+	DateISO         time.Time           `json:"date_iso"`
+	Date            string              `json:"date"`
+	Time            string              `json:"time"`
+	Type            ExpenseType         `json:"split_method"`
+	Category        TransactionCategory `json:"category"`
+	Payers          []VersionShare      `json:"payers"`
+	Splits          []VersionShare      `json:"splits"`
+	Items           []VersionItem       `json:"items"`
+	Tax             float64             `json:"tax"`
+	CGST            float64             `json:"cgst"`
+	SGST            float64             `json:"sgst"`
+	ServiceCharge   float64             `json:"service_charge"`
+	ReceiptImageURL *string             `json:"receipt_image_url"`
+}
+
+type VersionShare struct {
+	UserID     string   `json:"user_id"`
+	Amount     float64  `json:"amount"`
+	Percentage *float64 `json:"percentage,omitempty"`
+	Shares     *float64 `json:"shares,omitempty"`
+}
+
+type VersionItem struct {
+	Name   string   `json:"name"`
+	Price  float64  `json:"price"`
+	People []string `json:"people"`
+}
+
+type ExpenseEvent struct {
+	ID        string          `json:"id"`
+	ExpenseID string          `json:"expense_id"`
+	GroupID   string          `json:"-"`
+	UserID    string          `json:"user_id"`
+	Action    string          `json:"action"`
+	Before    *ExpenseVersion `json:"before,omitempty"`
+	After     *ExpenseVersion `json:"after,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+type ExpenseHistory struct {
+	GroupID string `json:"group_id"`
+	// Exists is false for a deleted bill.
+	Exists bool `json:"exists"`
+	// CreatedAt is all that is known about bills from before there was a history.
+	CreatedAt *time.Time        `json:"created_at,omitempty"`
+	Events    []ExpenseEvent    `json:"events"`
+	Names     map[string]string `json:"names"`
+}
+
 type ExpensePayer struct {
 	ID         string    `json:"id" db:"id"`
 	ExpenseID  string    `json:"expense_id" db:"expense_id"`

@@ -23,6 +23,9 @@ type ExpenseService interface {
 	Create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error)
 	Update(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error)
 	Delete(ctx context.Context, expenseID, userID string) error
+	Restore(ctx context.Context, expenseID, userID string) (*models.Expense, error)
+	History(ctx context.Context, expenseID, userID string) (*models.ExpenseHistory, error)
+	GroupHistory(ctx context.Context, groupID, userID string) (*models.ExpenseHistory, error)
 }
 
 type expenseService struct {
@@ -77,6 +80,10 @@ func (s *expenseService) GetByGroupID(ctx context.Context, groupID, userID strin
 }
 
 func (s *expenseService) Create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error) {
+	return s.create(ctx, userID, expense, splits, "added")
+}
+
+func (s *expenseService) create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit, action string) (*models.Expense, error) {
 	if err := RequireGroupMembership(ctx, s.groupRepo, expense.GroupID, userID); err != nil {
 		return nil, err
 	}
@@ -139,7 +146,12 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
-		if err := s.lockAndCheckParticipants(ctx, q, expense, splits, nil); err != nil {
+		// Keeps people from joining or leaving until the expense is saved.
+		groupRepo := s.groupRepo.WithTx(q)
+		if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
+			return apperrors.DatabaseError("locking group", err)
+		}
+		if err := checkParticipants(ctx, groupRepo, expense, splits, nil); err != nil {
 			return err
 		}
 		// Together with the expense, so a tab can never stay open after it has been paid.
@@ -184,7 +196,7 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 				}
 			}
 		}
-		return nil
+		return recordChange(ctx, txRepo, action, userID, expense, nil, versionOf(expense, splits))
 	})
 
 	if apperrors.IsDuplicateError(err) {
@@ -267,10 +279,23 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
-		if err := s.lockAndCheckParticipants(ctx, q, expense, splits, existingExpense); err != nil {
+		groupRepo := s.groupRepo.WithTx(q)
+		if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
+			return apperrors.DatabaseError("locking group", err)
+		}
+		// Read again under the lock: a guest on this bill can have joined since.
+		existing, err := txRepo.GetByID(ctx, expenseID)
+		if apperrors.IsNotFoundError(err) {
+			return apperrors.ExpenseNotFound()
+		} else if err != nil {
+			return apperrors.DatabaseError("getting expense", err)
+		}
+		if err := checkParticipants(ctx, groupRepo, expense, splits, existing); err != nil {
 			return err
 		}
 
+		// The version check below makes sure that this is still what the bill was.
+		before := versionOf(existing, existing.Splits)
 		if updated, err := txRepo.Update(ctx, expense); err != nil {
 			return apperrors.DatabaseError("updating expense", err)
 		} else if !updated {
@@ -319,7 +344,7 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 				}
 			}
 		}
-		return nil
+		return recordChange(ctx, txRepo, "edited", userID, expense, before, versionOf(expense, splits))
 	})
 
 	if err != nil {
@@ -377,22 +402,14 @@ func (s *expenseService) Delete(ctx context.Context, expenseID, userID string) e
 		return err
 	}
 
-	if err := s.expenseRepo.Delete(ctx, expenseID); err != nil {
+	err = s.db.WithTx(ctx, func(q database.Querier) error { return s.deleteAndRecord(ctx, q, expense, userID) })
+	if err != nil {
 		zap.L().Error("Failed to delete expense record", zap.String("expense_id", expenseID), zap.Error(err))
-		return apperrors.DatabaseError("deleting expense", err)
+		return err
 	}
 
 	zap.L().Info("Expense deleted successfully", zap.String("expense_id", expenseID))
 	return nil
-}
-
-// lockAndCheckParticipants also keeps people from joining or leaving until the expense is saved.
-func (s *expenseService) lockAndCheckParticipants(ctx context.Context, q database.Querier, expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
-	groupRepo := s.groupRepo.WithTx(q)
-	if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
-		return apperrors.DatabaseError("locking group", err)
-	}
-	return checkParticipants(ctx, groupRepo, expense, splits, existing)
 }
 
 // checkParticipants stops money from being recorded against people outside the group.

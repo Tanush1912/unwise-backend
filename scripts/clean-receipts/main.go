@@ -142,6 +142,21 @@ func main() {
 	if err != nil {
 		log.Fatal("listing bills: ", err)
 	}
+	// A deleted bill can be put back, and then needs its photo.
+	deleted, err := all(func(before []struct{ ID, Photo string }) (page []struct{ ID, Photo string }, err error) {
+		after := ""
+		if len(before) > 0 {
+			after = "&id=gt." + before[len(before)-1].ID
+		}
+		err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/expense_history?select=id,photo:before->>receipt_image_url&action=eq.deleted&before->>receipt_image_url=not.is.null&order=id&limit=%d%s", pageSize, after), nil, &page)
+		return page, err
+	})
+	if err != nil {
+		log.Fatal("listing deleted bills: ", err)
+	}
+	for _, d := range deleted {
+		bills = append(bills, bill{ID: d.ID, Photo: &d.Photo})
+	}
 	if len(bills) == 0 {
 		log.Fatal("found no bills at all, which cannot be right")
 	}

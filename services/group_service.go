@@ -636,6 +636,9 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 			if err := txRepo.CreateSplit(ctx, &expenses[i].Splits[0]); err != nil {
 				return apperrors.DatabaseError("creating payment split", err)
 			}
+			if err := recordChange(ctx, txRepo, "added", requesterID, &expenses[i], nil, versionOf(&expenses[i], expenses[i].Splits)); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

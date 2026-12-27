@@ -246,6 +246,8 @@ func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, ta
 		`UPDATE tab_taps SET user_id = $2 WHERE user_id = $1`,
 		`UPDATE groups SET default_split = REPLACE(default_split::TEXT, $1, $2)::JSONB WHERE default_split::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE suggestions SET suggested_by = $2 WHERE suggested_by = $1`,
+		`UPDATE expense_history SET before = REPLACE(before::TEXT, $1, $2)::JSONB, after = REPLACE(after::TEXT, $1, $2)::JSONB
+		 WHERE before::TEXT LIKE '%' || $1 || '%' OR after::TEXT LIKE '%' || $1 || '%'`,
 	}
 	for _, query := range queries {
 		if _, err := r.getQuerier().Exec(ctx, query, placeholderID, targetID); err != nil {

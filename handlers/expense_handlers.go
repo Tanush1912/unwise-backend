@@ -346,3 +346,33 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 	results, err := h.expenseService.Search(r.Context(), userID, text, maxSearchResults)
 	respond(w, results, err)
 }
+
+func (h *Handlers) GetExpenseHistory(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	history, err := h.expenseService.History(r.Context(), chi.URLParam(r, "expenseID"), userID)
+	respond(w, history, err)
+}
+
+func (h *Handlers) GetGroupHistory(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	history, err := h.expenseService.GroupHistory(r.Context(), chi.URLParam(r, "groupID"), userID)
+	respond(w, history, err)
+}
+
+func (h *Handlers) RestoreExpense(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	expense, err := h.expenseService.Restore(r.Context(), chi.URLParam(r, "expenseID"), userID)
+	respond(w, expense, err)
+}

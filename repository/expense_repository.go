@@ -46,6 +46,10 @@ type ExpenseRepository interface {
 	GetGroupMemberBalances(ctx context.Context, groupID string) (map[string]map[string]float64, error)
 	GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error)
 	GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error)
+	AddHistory(ctx context.Context, event models.ExpenseEvent) error
+	GetHistory(ctx context.Context, expenseID string) ([]models.ExpenseEvent, error)
+	GetGroupHistory(ctx context.Context, groupID string, limit int) ([]models.ExpenseEvent, error)
+	GetNames(ctx context.Context, userIDs []string) (map[string]string, error)
 	WithTx(tx database.Querier) ExpenseRepository
 }
 

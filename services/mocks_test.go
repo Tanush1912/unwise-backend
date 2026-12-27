@@ -97,6 +97,19 @@ func (m *mockExpenseRepo) Search(ctx context.Context, userID, text string, limit
 	return nil, nil
 }
 
+func (m *mockExpenseRepo) AddHistory(ctx context.Context, event models.ExpenseEvent) error {
+	return nil
+}
+func (m *mockExpenseRepo) GetHistory(ctx context.Context, expenseID string) ([]models.ExpenseEvent, error) {
+	return nil, nil
+}
+func (m *mockExpenseRepo) GetGroupHistory(ctx context.Context, groupID string, limit int) ([]models.ExpenseEvent, error) {
+	return nil, nil
+}
+func (m *mockExpenseRepo) GetNames(ctx context.Context, userIDs []string) (map[string]string, error) {
+	return nil, nil
+}
+
 func (m *mockExpenseRepo) WithTx(tx database.Querier) repository.ExpenseRepository { return m }
 
 type mockGroupRepo struct{}
