@@ -162,6 +162,10 @@ func (s *userService) EnsureUser(ctx context.Context, userID, email, name string
 	}
 
 	if err := s.userRepo.Create(ctx, newUser); err != nil {
+		// A new app asks several things at once, and one of the others can have been first.
+		if user, err := s.userRepo.GetByID(ctx, userID); err == nil && user.Email != "" {
+			return user, nil
+		}
 		zap.L().Error("Failed to create user record", zap.String("user_id", userID), zap.Error(err))
 		return nil, apperrors.DatabaseError("creating user record", err)
 	}

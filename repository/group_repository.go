@@ -269,7 +269,7 @@ func (r *groupRepository) GetMembers(ctx context.Context, groupID string) ([]mod
 	query := `SELECT u.id, COALESCE(u.email, ''), u.name, u.avatar_url, u.is_placeholder, u.claimed_by, u.claimed_at, u.created_at, u.updated_at
 	          FROM users u
 	          INNER JOIN group_members gm ON u.id = gm.user_id
-	          WHERE gm.group_id = $1`
+	          WHERE gm.group_id = $1 ORDER BY gm.created_at, u.id`
 
 	rows, err := r.getQuerier().Query(ctx, query, groupID)
 	if err != nil {
