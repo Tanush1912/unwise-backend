@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS memory_photos;
+DROP TABLE IF EXISTS memories;

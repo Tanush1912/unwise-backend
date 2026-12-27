@@ -287,6 +287,7 @@ type ReceiptParseResult struct {
 	ServiceCharge float64           `json:"service_charge"`
 	Total         float64           `json:"total"`
 	Currency      string            `json:"currency"`
+	Place         string            `json:"place"`
 }
 
 type ReceiptItemData struct {
@@ -453,6 +454,21 @@ type WrappedLine struct {
 	Name   string  `json:"name,omitempty"`
 	UserID string  `json:"user_id,omitempty"`
 	Amount float64 `json:"amount"`
+}
+
+// Memory is what people want to remember about a bill.
+type Memory struct {
+	Place  string        `json:"place"`
+	Note   string        `json:"note"`
+	Photos []MemoryPhoto `json:"photos"`
+}
+
+type MemoryPhoto struct {
+	ID     string `json:"id"`
+	UserID string `json:"user_id"`
+	// These links stop working after a day.
+	URL      string `json:"url"`
+	ThumbURL string `json:"thumb_url"`
 }
 
 // SharedGroup is what anyone with a group's link can see, without signing in. It must never

@@ -77,6 +77,8 @@ func main() {
 
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 
+	memoryHandlers := handlers.NewMemoryHandlers(services.NewMemoryService(repository.NewMemoryRepository(db), expenseRepo, groupRepo, storageService, cfg.SupabaseMemoriesBucket))
+
 	authMiddleware := authmiddleware.NewAuthMiddleware(cfg.SupabaseJWTSecret, cfg.SupabaseURL)
 
 	h := handlers.NewHandlers(
@@ -160,6 +162,7 @@ func main() {
 		linkHandlers.RegisterRoutes(r)
 		tabHandlers.RegisterRoutes(r)
 		budgetHandlers.RegisterRoutes(r)
+		memoryHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})
 
