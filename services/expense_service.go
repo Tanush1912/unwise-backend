@@ -110,7 +110,12 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 		return nil, apperrors.DatabaseError("getting history", err)
 	} else if len(events) > 0 && action == "added" {
 		// A phone that never got the answer sends the bill again, maybe after someone deleted it.
-		return nil, apperrors.ExpenseDeleted()
+		// Accepting a suggestion a second time is on purpose.
+		if isOpen, err := s.expenseRepo.IsOpenSuggestion(ctx, expense.ID); err != nil {
+			return nil, apperrors.DatabaseError("checking suggestion", err)
+		} else if !isOpen {
+			return nil, apperrors.ExpenseDeleted()
+		}
 	}
 
 	if expense.DateISO.IsZero() {

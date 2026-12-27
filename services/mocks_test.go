@@ -35,6 +35,10 @@ func (m *mockExpenseRepo) GetReceiptItemsByGroup(ctx context.Context, groupID st
 	return nil, nil
 }
 
+func (m *mockExpenseRepo) IsOpenSuggestion(ctx context.Context, id string) (bool, error) {
+	return false, nil
+}
+
 func (m *mockExpenseRepo) IsIDTaken(ctx context.Context, id, groupID string) (bool, error) {
 	return false, nil
 }
