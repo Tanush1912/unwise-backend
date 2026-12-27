@@ -116,7 +116,7 @@ func (r *userRepository) UpdateAvatarURL(ctx context.Context, userID string, ava
 // would take those with it and leave other people with money owed to nobody.
 func (r *userRepository) Anonymize(ctx context.Context, id string) error {
 	queries := []string{
-		`UPDATE users SET name = 'Deleted user', email = NULL, avatar_url = NULL, updated_at = NOW() WHERE id = $1`,
+		`UPDATE users SET name = 'Deleted user', email = NULL, avatar_url = NULL, friend_code = NULL, updated_at = NOW() WHERE id = $1`,
 		`DELETE FROM comment_reactions WHERE user_id = $1`,
 		`DELETE FROM comments WHERE user_id = $1`,
 		`DELETE FROM friends WHERE user_id = $1 OR friend_id = $1`,
@@ -232,6 +232,8 @@ func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, ta
 		 WHERE p.user_id = $1 AND t.user_id = $2 AND t.receipt_item_id = p.receipt_item_id`,
 		`UPDATE receipt_item_assignments SET user_id = $2 WHERE user_id = $1`,
 		`UPDATE expenses SET paid_by_user_id = $2 WHERE paid_by_user_id = $1`,
+		`UPDATE suggestions SET paid_by = $2 WHERE paid_by = $1`,
+		`UPDATE suggestions SET suggested_by = $2 WHERE suggested_by = $1`,
 	}
 	for _, query := range queries {
 		if _, err := r.getQuerier().Exec(ctx, query, placeholderID, targetID); err != nil {

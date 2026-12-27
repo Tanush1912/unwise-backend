@@ -1,0 +1,2 @@
+ALTER TABLE groups DROP COLUMN IF EXISTS trip_over;
+ALTER TABLE groups DROP COLUMN IF EXISTS trip_answered_at;

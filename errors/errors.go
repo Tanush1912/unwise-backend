@@ -355,6 +355,14 @@ func PageOutdated() *AppError {
 	}
 }
 
+func LinkNotFound() *AppError {
+	return &AppError{
+		Type:    ErrorTypeNotFound,
+		Code:    CodeInvalidRequest,
+		Message: "This link does not work any more. Ask for a new one.",
+	}
+}
+
 func ExchangeRatesUnavailable(err error) *AppError {
 	return &AppError{
 		Type:    ErrorTypeServiceUnavailable,

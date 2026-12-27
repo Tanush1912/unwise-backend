@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"time"
 	"unwise-backend/database"
 	"unwise-backend/models"
 	"unwise-backend/repository"
@@ -111,8 +112,18 @@ func (m *mockGroupRepo) UpdateAvatarURL(ctx context.Context, groupID, avatarURL 
 func (m *mockGroupRepo) UpdateDefaultCurrency(ctx context.Context, groupID, currency string) error {
 	return nil
 }
-func (m *mockGroupRepo) Lock(ctx context.Context, id string) error { return nil }
-func (m *mockGroupRepo) Delete(ctx context.Context, id string) error { return nil }
+func (m *mockGroupRepo) GetTripAnswer(ctx context.Context, groupID string) (bool, time.Time, error) {
+	return false, time.Time{}, nil
+}
+func (m *mockGroupRepo) SetTripAnswer(ctx context.Context, groupID string, isOver bool) error {
+	return nil
+}
+func (m *mockGroupRepo) GetShownStory(ctx context.Context, groupID string) (string, string, time.Time, error) {
+	return "", "", time.Time{}, nil
+}
+func (m *mockGroupRepo) ShowStory(ctx context.Context, groupID, from, to string) error { return nil }
+func (m *mockGroupRepo) Lock(ctx context.Context, id string) error                     { return nil }
+func (m *mockGroupRepo) Delete(ctx context.Context, id string) error                   { return nil }
 func (m *mockGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {
 	return nil
 }

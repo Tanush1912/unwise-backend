@@ -220,6 +220,9 @@ type DashboardGroup struct {
 	Currency         string           `json:"currency"`
 	Balances         []CurrencyAmount `json:"balances"`
 	LastActivityAt   time.Time        `json:"last_activity_at"`
+	// IsSettled means the user can put this group away: they owe nothing, are owed nothing, and
+	// the group has stopped adding bills.
+	IsSettled bool `json:"is_settled"`
 }
 
 type Comment struct {
@@ -293,4 +296,100 @@ type Award struct {
 	Stat    string   `json:"stat"`
 	UserIDs []string `json:"user_ids"`
 	Date    string   `json:"date,omitempty"`
+}
+
+// Wrapped tells the story of a group's bills between two dates.
+type Wrapped struct {
+	// Offer is "ready" when the trip is clearly over, "ask" when someone should confirm that it
+	// is, and empty when nothing should be offered.
+	Offer string `json:"offer,omitempty"`
+	// OfferKey changes with every new offer, so that people see each one once.
+	OfferKey string `json:"offer_key,omitempty"`
+	Bills    int    `json:"bills"`
+	// Everything below is missing when there are too few bills to say anything.
+	*WrappedFacts
+}
+
+type WrappedFacts struct {
+	From       string          `json:"from"`
+	To         string          `json:"to"`
+	Currency   string          `json:"currency"`
+	IsEstimate bool            `json:"is_estimate"`
+	Total      float64         `json:"total"`
+	People     int             `json:"people"`
+	Days       []WrappedDay    `json:"days"`
+	WorstDay   string          `json:"worst_day,omitempty"`
+	Payers     []WrappedPerson `json:"payers"`
+	TopPayer   string          `json:"top_payer,omitempty"`
+	Biggest    WrappedBill     `json:"biggest"`
+	NeverPaid  *WrappedPerson  `json:"never_paid,omitempty"`
+}
+
+type WrappedDay struct {
+	Date   string  `json:"date"`
+	Amount float64 `json:"amount"`
+}
+
+type WrappedPerson struct {
+	UserID string `json:"user_id"`
+	Bills  int    `json:"bills"`
+}
+
+type WrappedBill struct {
+	Description string        `json:"description"`
+	Date        string        `json:"date"`
+	Amount      float64       `json:"amount"`
+	Currency    string        `json:"currency"`
+	Lines       []WrappedLine `json:"lines"`
+}
+
+// WrappedLine is an item from the receipt or, without a receipt, someone's share.
+type WrappedLine struct {
+	Name   string  `json:"name,omitempty"`
+	UserID string  `json:"user_id,omitempty"`
+	Amount float64 `json:"amount"`
+}
+
+// SharedGroup is what anyone with a group's link can see, without signing in. It must never
+// contain email addresses, receipts or comments.
+type SharedGroup struct {
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	AvatarURL *string        `json:"avatar_url,omitempty"`
+	Currency  string         `json:"currency"`
+	Members   []SharedMember `json:"members"`
+	Debts     []DebtEdge     `json:"debts"`
+	Bills     []SharedBill   `json:"bills"`
+	// Suggestions are still waiting for a member to accept them.
+	Suggestions []Suggestion `json:"suggestions"`
+}
+
+type SharedMember struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	AvatarURL *string `json:"avatar_url,omitempty"`
+	// IsGuest means nobody has signed in as this person yet.
+	IsGuest bool `json:"is_guest"`
+}
+
+type SharedBill struct {
+	ID          string             `json:"id"`
+	Description string             `json:"description"`
+	Amount      float64            `json:"amount"`
+	Currency    string             `json:"currency"`
+	Date        string             `json:"date"`
+	IsPayment   bool               `json:"is_payment"`
+	PaidBy      []string           `json:"paid_by"`
+	Shares      map[string]float64 `json:"shares"`
+}
+
+// Suggestion is a bill proposed by someone who follows a group's link without signing in.
+type Suggestion struct {
+	ID          string    `json:"id"`
+	SuggestedBy string    `json:"suggested_by"`
+	PaidBy      string    `json:"paid_by"`
+	Description string    `json:"description"`
+	Amount      float64   `json:"amount"`
+	Currency    string    `json:"currency"`
+	CreatedAt   time.Time `json:"created_at"`
 }

@@ -17,6 +17,10 @@ type GroupRepository interface {
 	Update(ctx context.Context, group *models.Group) error
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
+	GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error)
+	SetTripAnswer(ctx context.Context, groupID string, isOver bool) error
+	GetShownStory(ctx context.Context, groupID string) (from, to string, shownAt time.Time, err error)
+	ShowStory(ctx context.Context, groupID, from, to string) error
 	Lock(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	AddMember(ctx context.Context, groupID, userID string) error
@@ -272,13 +276,49 @@ func (r *groupRepository) IsMember(ctx context.Context, groupID, userID string) 
 	return exists, nil
 }
 
+// GetTripAnswer returns a zero time when nobody has answered.
+func (r *groupRepository) GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error) {
+	query := `SELECT COALESCE(trip_over, false), COALESCE(trip_answered_at, '0001-01-01'::timestamptz) FROM groups WHERE id = $1`
+	if err := r.getQuerier().QueryRow(ctx, query, groupID).Scan(&isOver, &answeredAt); err != nil {
+		return false, time.Time{}, fmt.Errorf("getting trip answer: %w", err)
+	}
+	return isOver, answeredAt, nil
+}
+
+func (r *groupRepository) SetTripAnswer(ctx context.Context, groupID string, isOver bool) error {
+	query := `UPDATE groups SET trip_over = $1, trip_answered_at = NOW() WHERE id = $2`
+	if _, err := r.getQuerier().Exec(ctx, query, isOver, groupID); err != nil {
+		return fmt.Errorf("setting trip answer: %w", err)
+	}
+	return nil
+}
+
+// GetShownStory returns a zero time when nobody has shown one.
+func (r *groupRepository) GetShownStory(ctx context.Context, groupID string) (from, to string, shownAt time.Time, err error) {
+	query := `SELECT COALESCE(story_from, ''), COALESCE(story_to, ''), COALESCE(story_shown_at, '0001-01-01'::timestamptz) FROM groups WHERE id = $1`
+	if err := r.getQuerier().QueryRow(ctx, query, groupID).Scan(&from, &to, &shownAt); err != nil {
+		return "", "", time.Time{}, fmt.Errorf("getting shown story: %w", err)
+	}
+	return from, to, shownAt, nil
+}
+
+func (r *groupRepository) ShowStory(ctx context.Context, groupID, from, to string) error {
+	query := `UPDATE groups SET story_from = $1, story_to = $2, story_shown_at = NOW() WHERE id = $3`
+	if _, err := r.getQuerier().Exec(ctx, query, from, to, groupID); err != nil {
+		return fmt.Errorf("showing story: %w", err)
+	}
+	return nil
+}
+
 func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID string) ([]models.DashboardGroup, error) {
 	query := `SELECT 
 	          g.id, 
 	          g.name,
 	          g.avatar_url,
 	          g.default_currency,
-	          COALESCE(MAX(e.created_at), g.updated_at) as last_activity_at
+	          COALESCE(MAX(e.created_at), g.updated_at) as last_activity_at,
+	          -- Being even in the middle of a trip, or before the first bill, is not the end.
+	          COALESCE(MAX(e.created_at) FILTER (WHERE e.category = 'EXPENSE') < NOW() - INTERVAL '7 days', false) as is_quiet
 	          FROM groups g
 	          INNER JOIN group_members gm ON g.id = gm.group_id
 	          LEFT JOIN expenses e ON g.id = e.group_id
@@ -295,7 +335,7 @@ func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID 
 	var groups []models.DashboardGroup
 	for rows.Next() {
 		var group models.DashboardGroup
-		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarURL, &group.Currency, &group.LastActivityAt); err != nil {
+		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarURL, &group.Currency, &group.LastActivityAt, &group.IsSettled); err != nil {
 			return nil, fmt.Errorf("scanning group: %w", err)
 		}
 		groups = append(groups, group)

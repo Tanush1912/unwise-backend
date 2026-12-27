@@ -82,6 +82,20 @@ func (s *RateService) fetch(ctx context.Context) error {
 	return nil
 }
 
+// Converter returns a function that turns amounts into the given currency at today's rates.
+func (s *RateService) Converter(ctx context.Context, currency string) (func(amount float64, from string) (float64, error), error) {
+	rates, err := s.latest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func(amount float64, from string) (float64, error) {
+		if rates[from] == 0 || rates[currency] == 0 {
+			return 0, fmt.Errorf("no exchange rate from %s to %s", from, currency)
+		}
+		return amount / rates[from] * rates[currency], nil
+	}, nil
+}
+
 // Simplify combines everything two people owe each other into one estimated debt in the
 // given currency. Parts keeps the exact debts, which are what actually gets settled.
 func (s *RateService) Simplify(ctx context.Context, debts []models.DebtEdge, currency string) ([]models.DebtEdge, error) {

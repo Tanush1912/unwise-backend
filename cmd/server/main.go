@@ -51,7 +51,8 @@ func main() {
 	currencyRepo := repository.NewCurrencyRepository(db)
 
 	settlementService := services.NewSettlementService(expenseRepo, groupRepo)
-	groupService := services.NewGroupService(groupRepo, userRepo, expenseRepo, settlementService, services.NewRateService(), db)
+	rateService := services.NewRateService()
+	groupService := services.NewGroupService(groupRepo, userRepo, expenseRepo, settlementService, rateService, db)
 	expenseService := services.NewExpenseService(expenseRepo, groupRepo, db)
 	userService := services.NewUserService(userRepo, expenseRepo, db, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 	dashboardService := services.NewDashboardService(userRepo, groupRepo, expenseRepo, userService)
@@ -65,6 +66,10 @@ func main() {
 	explanationService := services.NewExplanationService(gemini, expenseRepo, groupRepo, userRepo)
 	receiptService := services.NewReceiptService(gemini)
 	teaHandlers := handlers.NewTeaHandlers(services.NewTeaService(expenseRepo, groupRepo, gemini))
+
+	wrappedHandlers := handlers.NewWrappedHandlers(services.NewWrappedService(expenseRepo, groupRepo, rateService))
+
+	linkHandlers := handlers.NewLinkHandlers(services.NewLinkService(repository.NewLinkRepository(db), groupRepo, userRepo, expenseRepo, friendRepo, userService, db))
 
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 
@@ -119,6 +124,11 @@ func main() {
 		w.Write([]byte("OK"))
 	})
 
+	r.Route("/api/public", func(r chi.Router) {
+		r.Use(httprate.LimitByIP(services.PublicRateLimit, 1*time.Minute))
+		linkHandlers.RegisterPublicRoutes(r)
+	})
+
 	r.Route("/api", func(r chi.Router) {
 		r.Use(authMiddleware.Authenticate)
 		r.Use(httprate.LimitByIP(services.GeneralRateLimit, 1*time.Minute))
@@ -131,8 +141,12 @@ func main() {
 		})
 
 		r.Get("/groups/{groupID}/awards", teaHandlers.GetAwards)
+		r.Get("/groups/{groupID}/wrapped", wrappedHandlers.Get)
+		r.Post("/groups/{groupID}/wrapped", wrappedHandlers.AnswerTrip)
+		r.Post("/groups/{groupID}/wrapped/show", wrappedHandlers.Show)
 		h.RegisterRoutes(r)
 		importHandlers.RegisterRoutes(r)
+		linkHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})
 
