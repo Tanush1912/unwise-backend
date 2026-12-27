@@ -112,6 +112,7 @@ func main() {
 		MaxAge:           300,
 	}
 	r.Use(cors.Handler(corsOptions))
+	r.Use(authmiddleware.OldSiteMoved)
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
