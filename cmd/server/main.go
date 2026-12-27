@@ -69,6 +69,8 @@ func main() {
 
 	wrappedHandlers := handlers.NewWrappedHandlers(services.NewWrappedService(expenseRepo, groupRepo, rateService))
 
+	categoryHandlers := handlers.NewCategoryHandlers(services.NewCategoryService(repository.NewCategoryRepository(db), expenseRepo, groupRepo, rateService, gemini))
+
 	budgetHandlers := handlers.NewBudgetHandlers(services.NewBudgetService(expenseRepo, groupRepo, rateService))
 
 	linkService := services.NewLinkService(repository.NewLinkRepository(db), groupRepo, userRepo, expenseRepo, friendRepo, userService, db)
@@ -165,6 +167,7 @@ func main() {
 		tabHandlers.RegisterRoutes(r)
 		budgetHandlers.RegisterRoutes(r.With(recurringHandlers.AddDue))
 		memoryHandlers.RegisterRoutes(r)
+		categoryHandlers.RegisterRoutes(r)
 		recurringHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})

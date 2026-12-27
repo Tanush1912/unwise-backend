@@ -601,3 +601,36 @@ type TabTap struct {
 	TileID string `json:"tile_id"`
 	UserID string `json:"user_id"`
 }
+
+// UncategorisedBill is a bill that nobody has said yet what it was for.
+type UncategorisedBill struct {
+	ID          string
+	Description string
+	Items       string
+	// Chosen is what a person chose for a bill of the same name.
+	Chosen string
+}
+
+type SpendingBill struct {
+	ID          string `json:"id"`
+	GroupID     string `json:"group_id"`
+	Description string `json:"description"`
+	Date        string `json:"date"`
+	Currency    string `json:"currency"`
+	Category    string `json:"category"`
+	Repeats     bool   `json:"repeats"`
+	// Share and Paid are in the currency of the whole answer.
+	Share float64 `json:"share"`
+	Paid  float64 `json:"paid"`
+	// With is who else had a share.
+	With []string `json:"with"`
+}
+
+// Spending is what one person spent in all of their groups.
+type Spending struct {
+	Currency string `json:"currency"`
+	// IsEstimate means that other currencies were added at today's rates.
+	IsEstimate bool           `json:"is_estimate"`
+	Bills      []SpendingBill `json:"bills"`
+	People     []UserInfo     `json:"people"`
+}

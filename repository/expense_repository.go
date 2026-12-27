@@ -239,7 +239,8 @@ func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense)
 	query := `UPDATE expenses SET total_amount = $1, description = $2, 
 	          receipt_image_url = $3, type = $4, category = $5, 
 	          tax = $6, cgst = $7, sgst = $8, service_charge = $9, transaction_timestamp = $10, date_only = $11, time_only = $12, currency = $13,
-	          paid_by_user_id = $14, adjustments = $17, updated_at = NOW()
+	          paid_by_user_id = $14, adjustments = $17, updated_at = NOW(),
+	          spent_on = CASE WHEN spent_on_chosen OR description = $2 THEN spent_on END
 	          WHERE id = $15 AND updated_at = $16`
 
 	tag, err := r.getQuerier().Exec(ctx, query,
