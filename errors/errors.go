@@ -35,6 +35,7 @@ const (
 	CodeCannotSelfAction ErrorCode = "CONFLICT_005"
 	CodeTabChanged       ErrorCode = "CONFLICT_006"
 	CodeExpenseChanged   ErrorCode = "CONFLICT_007"
+	CodeExpenseDeleted   ErrorCode = "CONFLICT_008"
 
 	CodeBusinessError                 ErrorCode = "BUSINESS_001"
 	CodeOutstandingBalance            ErrorCode = "BUSINESS_002"
@@ -346,6 +347,14 @@ func DebtsChanged() *AppError {
 		Type:    ErrorTypeConflict,
 		Code:    CodeInvalidRequest,
 		Message: "Someone already settled this, or the amounts changed. Check the latest balances.",
+	}
+}
+
+func ExpenseDeleted() *AppError {
+	return &AppError{
+		Type:    ErrorTypeConflict,
+		Code:    CodeExpenseDeleted,
+		Message: "This bill was deleted.",
 	}
 }
 

@@ -106,6 +106,11 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 		return nil, apperrors.DatabaseError("checking expense ID", err)
 	} else if isTaken {
 		return nil, apperrors.InvalidRequest("Invalid expense ID.")
+	} else if events, err := s.expenseRepo.GetHistory(ctx, expense.ID); err != nil {
+		return nil, apperrors.DatabaseError("getting history", err)
+	} else if len(events) > 0 && action == "added" {
+		// A phone that never got the answer sends the bill again, maybe after someone deleted it.
+		return nil, apperrors.ExpenseDeleted()
 	}
 
 	if expense.DateISO.IsZero() {
