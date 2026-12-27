@@ -667,3 +667,16 @@ type Spending struct {
 	Bills      []SpendingBill `json:"bills"`
 	People     []UserInfo     `json:"people"`
 }
+
+// Ticket is something to show at a door, such as a boarding pass.
+type Ticket struct {
+	ID     string  `json:"id"`
+	UserID string  `json:"user_id"`
+	Title  string  `json:"title"`
+	Day    *string `json:"day"`
+	Pages  int     `json:"pages"`
+	// People is who can see it besides the one who added it. Nil is everyone in the group.
+	People []string `json:"people"`
+	// URLs only work for a few minutes. The phone keeps the pictures.
+	URLs []string `json:"urls"`
+}

@@ -81,6 +81,8 @@ func main() {
 
 	memoryHandlers := handlers.NewMemoryHandlers(services.NewMemoryService(repository.NewMemoryRepository(db), expenseRepo, groupRepo, storageService, cfg.SupabaseMemoriesBucket))
 
+	ticketHandlers := handlers.NewTicketHandlers(services.NewTicketService(repository.NewTicketRepository(db), groupRepo, storageService, cfg.SupabaseTicketsBucket))
+
 	recurringHandlers := handlers.NewRecurringHandlers(services.NewRecurringService(repository.NewRecurringRepository(db), expenseRepo, groupRepo, db), linkService.GroupByCode)
 
 	authMiddleware := authmiddleware.NewAuthMiddleware(cfg.SupabaseJWTSecret, cfg.SupabaseURL)
@@ -167,6 +169,7 @@ func main() {
 		tabHandlers.RegisterRoutes(r)
 		budgetHandlers.RegisterRoutes(r.With(recurringHandlers.AddDue))
 		memoryHandlers.RegisterRoutes(r)
+		ticketHandlers.RegisterRoutes(r)
 		categoryHandlers.RegisterRoutes(r, recurringHandlers.AddDue)
 		recurringHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)

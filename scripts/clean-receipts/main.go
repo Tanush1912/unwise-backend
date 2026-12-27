@@ -1,5 +1,5 @@
 // Deletes photos that nothing uses: receipts that someone scanned and did not save, and memories
-// of groups that are gone. Only lists them unless started with -delete.
+// and tickets that are gone. Only lists them unless started with -delete.
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 const (
 	bucket         = "receipts"
 	memoriesBucket = "memories"
+	ticketsBucket  = "tickets"
 	// minAge protects receipts that someone is still working on, even if they left the page open
 	// for days.
 	minAge = 7 * 24 * time.Hour
@@ -113,11 +114,12 @@ func all[T any](page func(before []T) ([]T, error)) ([]T, error) {
 	}
 }
 
-// unusedMemories returns the photos of bills and groups that are gone for good.
-func (c client) unusedMemories(now time.Time) ([]string, error) {
+// unusedPrivate returns the files of a private bucket whose row in the table is gone. A file has the
+// name of its row, and what comes after an underscore.
+func (c client) unusedPrivate(bucket, table string, now time.Time) ([]string, error) {
 	list := func(prefix string) ([]photo, error) {
 		return all(func(before []photo) (page []photo, err error) {
-			err = c.call(http.MethodPost, "/storage/v1/object/list/"+memoriesBucket, map[string]any{
+			err = c.call(http.MethodPost, "/storage/v1/object/list/"+bucket, map[string]any{
 				"prefix": prefix, "limit": pageSize, "offset": len(before), "sortBy": map[string]string{"column": "name", "order": "asc"},
 			}, &page)
 			return page, err
@@ -126,31 +128,32 @@ func (c client) unusedMemories(now time.Time) ([]string, error) {
 	// Every group has its own folder.
 	folders, err := list("")
 	if err != nil {
-		return nil, fmt.Errorf("listing memories: %w", err)
+		return nil, fmt.Errorf("listing %s: %w", bucket, err)
 	}
 	result := []string{}
 	for _, folder := range folders {
 		files, err := list(folder.Name)
 		if err != nil {
-			return nil, fmt.Errorf("listing memories: %w", err)
+			return nil, fmt.Errorf("listing %s: %w", bucket, err)
 		}
 		rows, err := all(func(before []struct{ ID string }) (page []struct{ ID string }, err error) {
 			after := ""
 			if len(before) > 0 {
 				after = "&id=gt." + before[len(before)-1].ID
 			}
-			err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/memory_photos?select=id&group_id=eq.%s&order=id&limit=%d%s", folder.Name, pageSize, after), nil, &page)
+			err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/%s?select=id&group_id=eq.%s&order=id&limit=%d%s", table, folder.Name, pageSize, after), nil, &page)
 			return page, err
 		})
 		if err != nil {
-			return nil, fmt.Errorf("listing photos of memories: %w", err)
+			return nil, fmt.Errorf("listing rows of %s: %w", table, err)
 		}
 		used := map[string]bool{}
 		for _, row := range rows {
 			used[row.ID] = true
 		}
 		for _, file := range files {
-			if !used[strings.TrimSuffix(file.Name, "_small")] && now.Sub(file.CreatedAt) >= minAge {
+			id, _, _ := strings.Cut(file.Name, "_")
+			if !used[id] && now.Sub(file.CreatedAt) >= minAge {
 				result = append(result, folder.Name+"/"+file.Name)
 			}
 		}
@@ -226,21 +229,21 @@ func main() {
 		size += p.Metadata.Size
 	}
 	log.Printf("%d photos, %d bills, %d photos unused (%d MB)", len(photos), len(bills), len(names), size>>20)
-	memories, err := c.unusedMemories(time.Now())
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("%d files of memories unused", len(memories))
-	if !*shouldDelete {
-		for _, name := range append(names, memories...) {
-			fmt.Println(name)
+	private := []struct{ bucket, table string }{{memoriesBucket, "memory_photos"}, {ticketsBucket, "tickets"}}
+	found := map[string][]string{bucket: names}
+	for _, p := range private {
+		if found[p.bucket], err = c.unusedPrivate(p.bucket, p.table, time.Now()); err != nil {
+			log.Fatal(err)
 		}
-		return
+		log.Printf("%d files in %s unused", len(found[p.bucket]), p.bucket)
 	}
-	if err := c.delete(bucket, names); err != nil {
-		log.Fatal(err)
-	}
-	if err := c.delete(memoriesBucket, memories); err != nil {
-		log.Fatal(err)
+	for name, files := range found {
+		if !*shouldDelete {
+			for _, file := range files {
+				fmt.Println(name + ": " + file)
+			}
+		} else if err := c.delete(name, files); err != nil {
+			log.Fatal(err)
+		}
 	}
 }

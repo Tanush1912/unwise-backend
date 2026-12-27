@@ -135,6 +135,8 @@ func (r *userRepository) Anonymize(ctx context.Context, id string) error {
 		`DELETE FROM comment_reactions WHERE user_id = $1`,
 		`DELETE FROM comments WHERE user_id = $1`,
 		`DELETE FROM friends WHERE user_id = $1 OR friend_id = $1`,
+		// The clean-up removes the pictures.
+		`DELETE FROM tickets WHERE user_id = $1`,
 		`UPDATE groups SET couples = (SELECT COALESCE(jsonb_agg(p), '[]') FROM jsonb_array_elements(couples) p WHERE NOT p ? $1) WHERE couples::TEXT LIKE '%' || $1 || '%'`,
 		// They stay in their groups, so that old bills keep adding up, but nothing new is on them.
 		`UPDATE recurring_bills SET problem = 'Someone on this bill has deleted their account.' WHERE bill::TEXT LIKE '%' || $1 || '%'`,
@@ -262,6 +264,7 @@ func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, ta
 		`UPDATE expenses SET paid_by_user_id = $2 WHERE paid_by_user_id = $1`,
 		`UPDATE suggestions SET paid_by = $2 WHERE paid_by = $1`,
 		`UPDATE tab_taps SET user_id = $2 WHERE user_id = $1`,
+		`UPDATE tickets SET people = ARRAY_REPLACE(people, $1::TEXT, $2::TEXT) WHERE $1::TEXT = ANY(people)`,
 		`UPDATE groups SET default_split = REPLACE(default_split::TEXT, $1, $2)::JSONB WHERE default_split::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE suggestions SET suggested_by = $2 WHERE suggested_by = $1`,
 		// They can change the bill themselves now.
