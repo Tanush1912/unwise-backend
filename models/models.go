@@ -220,6 +220,9 @@ type DashboardGroup struct {
 	Currency         string           `json:"currency"`
 	Balances         []CurrencyAmount `json:"balances"`
 	LastActivityAt   time.Time        `json:"last_activity_at"`
+	// IsSettled means the user can put this group away: they owe nothing, are owed nothing, and
+	// the group has stopped adding bills.
+	IsSettled bool `json:"is_settled"`
 }
 
 type Comment struct {

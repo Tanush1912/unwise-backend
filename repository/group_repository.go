@@ -278,7 +278,9 @@ func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID 
 	          g.name,
 	          g.avatar_url,
 	          g.default_currency,
-	          COALESCE(MAX(e.created_at), g.updated_at) as last_activity_at
+	          COALESCE(MAX(e.created_at), g.updated_at) as last_activity_at,
+	          -- Being even in the middle of a trip, or before the first bill, is not the end.
+	          COALESCE(MAX(e.created_at) FILTER (WHERE e.category = 'EXPENSE') < NOW() - INTERVAL '7 days', false) as is_quiet
 	          FROM groups g
 	          INNER JOIN group_members gm ON g.id = gm.group_id
 	          LEFT JOIN expenses e ON g.id = e.group_id
@@ -295,7 +297,7 @@ func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID 
 	var groups []models.DashboardGroup
 	for rows.Next() {
 		var group models.DashboardGroup
-		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarURL, &group.Currency, &group.LastActivityAt); err != nil {
+		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarURL, &group.Currency, &group.LastActivityAt, &group.IsSettled); err != nil {
 			return nil, fmt.Errorf("scanning group: %w", err)
 		}
 		groups = append(groups, group)

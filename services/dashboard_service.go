@@ -69,6 +69,7 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 
 	for i := range groups {
 		groups[i].Balances = groupBalances[groups[i].ID]
+		groups[i].IsSettled = groups[i].IsSettled && len(groups[i].Balances) == 0
 		for _, b := range groups[i].Balances {
 			if b.Currency == groups[i].Currency {
 				groups[i].MyBalanceInGroup = b.Amount
