@@ -86,6 +86,9 @@ func (m *mockExpenseRepo) GetReceiptItemAssignments(ctx context.Context, receipt
 func (m *mockExpenseRepo) CreateReceiptItemAssignment(ctx context.Context, assignment *models.ReceiptItemAssignment) error {
 	return nil
 }
+func (m *mockExpenseRepo) KeepClaims(ctx context.Context, expenseID string, version time.Time) error {
+	return nil
+}
 func (m *mockExpenseRepo) DeleteReceiptItems(ctx context.Context, expenseID string) error { return nil }
 func (m *mockExpenseRepo) GetSplitsByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpenseSplit, error) {
 	return nil, nil
@@ -167,8 +170,8 @@ func (m *mockGroupRepo) GetBudget(ctx context.Context, groupID string) (*models.
 func (m *mockGroupRepo) SetBudget(ctx context.Context, groupID string, budget *models.Budget) error {
 	return nil
 }
-func (m *mockGroupRepo) Lock(ctx context.Context, id string) error                     { return nil }
-func (m *mockGroupRepo) Delete(ctx context.Context, id string) error                   { return nil }
+func (m *mockGroupRepo) Lock(ctx context.Context, id string) error   { return nil }
+func (m *mockGroupRepo) Delete(ctx context.Context, id string) error { return nil }
 func (m *mockGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {
 	return nil
 }

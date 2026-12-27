@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
@@ -102,7 +104,16 @@ func (h *LinkHandlers) deleteClaim(w http.ResponseWriter, r *http.Request) {
 		handleError(w, err)
 		return
 	}
-	err = h.linkService.DeleteClaim(r.Context(), chi.URLParam(r, "groupID"), userID, chi.URLParam(r, "expenseID"), chi.URLParam(r, "guestID"))
+	claim := models.ItemClaim{ExpenseID: chi.URLParam(r, "expenseID"), UserID: chi.URLParam(r, "guestID"), Items: []int{}}
+	for _, item := range strings.FieldsFunc(r.URL.Query().Get("items"), func(c rune) bool { return c == ',' }) {
+		i, err := strconv.Atoi(item)
+		if err != nil {
+			handleError(w, apperrors.InvalidRequest("This is not on the bill."))
+			return
+		}
+		claim.Items = append(claim.Items, i)
+	}
+	err = h.linkService.DeleteClaim(r.Context(), chi.URLParam(r, "groupID"), userID, claim)
 	respond(w, map[string]bool{"success": true}, err)
 }
 

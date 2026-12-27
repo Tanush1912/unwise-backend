@@ -171,6 +171,10 @@ func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.Sha
 			}
 			bill.Items = append(bill.Items, line)
 		}
+		// The form cannot change these, so there is nothing to pick.
+		if !hasEveryone(receiptItems[t.ID]) {
+			bill.Items = nil
+		}
 		for _, claim := range claims {
 			if claim.ExpenseID == t.ID {
 				if bill.Claims == nil {
@@ -231,6 +235,11 @@ func (s *LinkService) Suggest(ctx context.Context, code string, suggestion model
 	return nil
 }
 
+// hasEveryone is false for receipts from before it was stored who had what.
+func hasEveryone(items []models.ReceiptItem) bool {
+	return !slices.ContainsFunc(items, func(item models.ReceiptItem) bool { return len(item.Assignments) == 0 })
+}
+
 // Claim records what someone who is not signed in had on a receipt. It moves no money by itself.
 func (s *LinkService) Claim(ctx context.Context, code string, claim models.ItemClaim) error {
 	groupID, err := s.groupByCode(ctx, code)
@@ -249,6 +258,9 @@ func (s *LinkService) Claim(ctx context.Context, code string, claim models.ItemC
 		return apperrors.ExpenseNotFound()
 	} else if err != nil {
 		return apperrors.DatabaseError("getting expense", err)
+	}
+	if !hasEveryone(expense.ReceiptItems) {
+		return apperrors.InvalidRequest("This is not on the bill.")
 	}
 	slices.Sort(claim.Items)
 	claim.Items = slices.Compact(append([]int{}, claim.Items...))
@@ -279,11 +291,11 @@ func (s *LinkService) Claims(ctx context.Context, groupID, userID string) ([]mod
 	return claims, nil
 }
 
-func (s *LinkService) DeleteClaim(ctx context.Context, groupID, userID, expenseID, guestID string) error {
+func (s *LinkService) DeleteClaim(ctx context.Context, groupID, userID string, claim models.ItemClaim) error {
 	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
 		return err
 	}
-	if err := s.linkRepo.DeleteClaim(ctx, groupID, expenseID, guestID); err != nil {
+	if err := s.linkRepo.DeleteClaim(ctx, groupID, claim); err != nil {
 		return apperrors.DatabaseError("deleting claim", err)
 	}
 	return nil

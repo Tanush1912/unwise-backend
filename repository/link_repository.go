@@ -116,11 +116,12 @@ func (r *LinkRepository) Claims(ctx context.Context, groupID string) ([]models.I
 	return claims, nil
 }
 
-// AddClaim replaces what this person said before. It reports false when the bill has changed.
+// AddClaim replaces what this person said before. It reports false when the bill has changed, also when that
+// happens at this moment.
 func (r *LinkRepository) AddClaim(ctx context.Context, groupID string, c models.ItemClaim) (bool, error) {
 	tag, err := r.db.Pool.Exec(ctx, `
 		INSERT INTO item_claims (expense_id, user_id, items, version)
-		SELECT id, $3::VARCHAR, $4::INTEGER[], updated_at FROM expenses WHERE id = $1 AND group_id = $2 AND updated_at = $5
+		SELECT id, $3::VARCHAR, $4::INTEGER[], updated_at FROM expenses WHERE id = $1 AND group_id = $2 AND updated_at = $5 FOR SHARE
 		ON CONFLICT (expense_id, user_id) DO UPDATE SET items = EXCLUDED.items, version = EXCLUDED.version, created_at = NOW()`,
 		c.ExpenseID, groupID, c.UserID, c.Items, c.Version)
 	if err != nil {
@@ -129,9 +130,10 @@ func (r *LinkRepository) AddClaim(ctx context.Context, groupID string, c models.
 	return tag.RowsAffected() == 1, nil
 }
 
-func (r *LinkRepository) DeleteClaim(ctx context.Context, groupID, expenseID, userID string) error {
+// DeleteClaim leaves it when they have said something else since.
+func (r *LinkRepository) DeleteClaim(ctx context.Context, groupID string, c models.ItemClaim) error {
 	if _, err := r.db.Pool.Exec(ctx, `
-		DELETE FROM item_claims c USING expenses e WHERE e.id = c.expense_id AND e.group_id = $1 AND c.expense_id = $2 AND c.user_id = $3`, groupID, expenseID, userID); err != nil {
+		DELETE FROM item_claims c USING expenses e WHERE e.id = c.expense_id AND e.group_id = $1 AND c.expense_id = $2 AND c.user_id = $3 AND c.items = $4::INTEGER[]`, groupID, c.ExpenseID, c.UserID, c.Items); err != nil {
 		return fmt.Errorf("deleting claim: %w", err)
 	}
 	return nil

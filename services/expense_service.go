@@ -375,6 +375,12 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 				}
 			}
 		}
+		// Several guests can have said what they had. Saving one of them must not lose the others.
+		if slices.EqualFunc(existing.ReceiptItems, expense.ReceiptItems, func(a, b models.ReceiptItem) bool { return a.Name == b.Name && a.Price == b.Price }) {
+			if err := txRepo.KeepClaims(ctx, expenseID, existing.UpdatedAt); err != nil {
+				return apperrors.DatabaseError("keeping claims", err)
+			}
+		}
 		return recordChange(ctx, txRepo, "edited", userID, expense, before, versionOf(expense, splits))
 	})
 

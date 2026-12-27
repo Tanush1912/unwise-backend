@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"unwise-backend/database"
 	"unwise-backend/models"
@@ -42,6 +43,7 @@ type ExpenseRepository interface {
 	GetReceiptItemAssignments(ctx context.Context, receiptItemID string) ([]models.ReceiptItemAssignment, error)
 	CreateReceiptItemAssignment(ctx context.Context, assignment *models.ReceiptItemAssignment) error
 	DeleteReceiptItems(ctx context.Context, expenseID string) error
+	KeepClaims(ctx context.Context, expenseID string, version time.Time) error
 	GetSplitsByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpenseSplit, error)
 	GetPayersByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpensePayer, error)
 	GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string][]models.CurrencyAmount, error)
@@ -753,6 +755,19 @@ func (r *expenseRepository) GetUserTotalBalance(ctx context.Context, userID stri
 	}
 
 	return totalBalances, oweBalances, owedBalances, nil
+}
+
+// KeepClaims moves what guests said they had to the new version of a bill that still has the same lines. Whoever has
+// exactly that on the bill now is done.
+func (r *expenseRepository) KeepClaims(ctx context.Context, expenseID string, version time.Time) error {
+	if _, err := r.getQuerier().Exec(ctx, `
+		UPDATE item_claims c SET version = e.updated_at FROM expenses e
+		WHERE e.id = $1 AND c.expense_id = e.id AND c.version = $2 AND c.items <> ARRAY(
+			SELECT i.position::INTEGER FROM receipt_items i JOIN receipt_item_assignments a ON a.receipt_item_id = i.id
+			WHERE i.expense_id = e.id AND a.user_id = c.user_id AND i.price > 0 ORDER BY i.position)`, expenseID, version); err != nil {
+		return fmt.Errorf("keeping claims: %w", err)
+	}
+	return nil
 }
 
 func (r *expenseRepository) DeleteReceiptItems(ctx context.Context, expenseID string) error {
