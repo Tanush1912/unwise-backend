@@ -272,6 +272,9 @@ func (s *groupService) Delete(ctx context.Context, groupID, userID string) error
 		if len(settlementsFor(couples.combine(balances, userID))) > 0 {
 			return apperrors.CannotDeleteGroupWithDebts()
 		}
+		if len(settlementsFor(balances)) > 0 {
+			return apperrors.InvalidRequest("A couple in this group owes each other money. Separate them in the group settings first, or settle up.")
+		}
 		if err := groupRepo.Delete(ctx, groupID); err != nil {
 			return apperrors.DatabaseError("deleting group", err)
 		}

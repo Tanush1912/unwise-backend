@@ -24,7 +24,7 @@ func (r *CategoryRepository) Missing(ctx context.Context, groupIDs []string, lim
 	rows, err := r.db.Pool.Query(ctx, `
 		SELECT e.id, e.description,
 		       COALESCE((SELECT string_agg(name, ', ') FROM (SELECT name FROM receipt_items WHERE expense_id = e.id ORDER BY position LIMIT 8) i), ''),
-		       COALESCE((SELECT o.spent_on FROM expenses o WHERE o.group_id = e.group_id AND o.spent_on_chosen AND LOWER(o.description) = LOWER(e.description) ORDER BY o.updated_at DESC LIMIT 1), '')
+		       COALESCE((SELECT o.spent_on FROM expenses o WHERE o.group_id = e.group_id AND o.spent_on_chosen_at IS NOT NULL AND LOWER(o.description) = LOWER(e.description) ORDER BY o.spent_on_chosen_at DESC LIMIT 1), '')
 		FROM expenses e
 		WHERE e.group_id = ANY($1) AND e.category = 'EXPENSE' AND e.spent_on IS NULL
 		ORDER BY e.date_only DESC LIMIT $2`, groupIDs, limit)
@@ -68,7 +68,7 @@ func (r *CategoryRepository) ByGroup(ctx context.Context, groupID string) (map[s
 
 // Choose leaves updated_at alone, so that it does not get in the way of someone editing the bill.
 func (r *CategoryRepository) Choose(ctx context.Context, expenseID, category string) error {
-	if _, err := r.db.Pool.Exec(ctx, `UPDATE expenses SET spent_on = $2, spent_on_chosen = TRUE WHERE id = $1`, expenseID, category); err != nil {
+	if _, err := r.db.Pool.Exec(ctx, `UPDATE expenses SET spent_on = $2, spent_on_chosen_at = NOW() WHERE id = $1`, expenseID, category); err != nil {
 		return fmt.Errorf("choosing category: %w", err)
 	}
 	return nil

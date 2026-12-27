@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,8 +21,10 @@ import (
 var Categories = []string{"food", "drinks", "groceries", "travel", "stay", "home", "fun", "shopping", "other"}
 
 const (
-	maxUncategorised = 100
-	categoryTimeout  = 8 * time.Second
+	maxUncategorised = 2000
+	// How many names the AI gets at once.
+	maxAskedAI      = 100
+	categoryTimeout = 8 * time.Second
 	// How long to leave the AI alone after it failed, because every look at a chart would ask again.
 	categoryPause = time.Minute
 )
@@ -48,6 +51,8 @@ type CategoryService struct {
 	rates       *RateService
 	gemini      *Gemini
 	pausedUntil atomic.Int64
+	// asking keeps several people who open the charts together from paying for the same answer.
+	asking sync.Mutex
 }
 
 func NewCategoryService(repo *repository.CategoryRepository, expenseRepo repository.ExpenseRepository, groupRepo repository.GroupRepository, rates *RateService, gemini *Gemini) *CategoryService {
@@ -58,9 +63,10 @@ func (s *CategoryService) GroupForMember(ctx context.Context, groupID, userID st
 	return groupID, RequireGroupMembership(ctx, s.groupRepo, groupID, userID)
 }
 
-// ByGroup returns the category of every bill that has one, after filling in what is missing.
-func (s *CategoryService) ByGroup(ctx context.Context, groupID string) (map[string]string, error) {
-	s.fill(ctx, []string{groupID})
+// ByGroup returns the category of every bill that has one, after filling in what is missing. The AI
+// is only asked for the charts: looking at one bill should not send the names of all others.
+func (s *CategoryService) ByGroup(ctx context.Context, groupID string, isForCharts bool) (map[string]string, error) {
+	s.fill(ctx, []string{groupID}, isForCharts)
 	categories, err := s.repo.ByGroup(ctx, groupID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting categories", err)
@@ -97,7 +103,7 @@ func (s *CategoryService) Spending(ctx context.Context, userID string) (*models.
 	for _, group := range groups {
 		groupIDs = append(groupIDs, group.ID)
 	}
-	s.fill(ctx, groupIDs)
+	s.fill(ctx, groupIDs, true)
 	// A day more, because it can be tomorrow already where the person is.
 	bills, err := s.repo.Spending(ctx, userID, time.Now().AddDate(-1, 0, -1).Format(time.DateOnly))
 	if err != nil {
@@ -147,7 +153,7 @@ func (s *CategoryService) Spending(ctx context.Context, userID string) (*models.
 }
 
 // fill gives bills a category. The charts also work without, so nothing here is worth an error.
-func (s *CategoryService) fill(ctx context.Context, groupIDs []string) {
+func (s *CategoryService) fill(ctx context.Context, groupIDs []string, asksAI bool) {
 	bills, err := s.repo.Missing(ctx, groupIDs, maxUncategorised)
 	if err != nil {
 		zap.L().Error("Failed to find bills without a category", zap.Error(err))
@@ -161,7 +167,9 @@ func (s *CategoryService) fill(ctx context.Context, groupIDs []string) {
 			unknown = append(unknown, bill)
 		}
 	}
-	if len(unknown) > 0 && time.Now().Unix() >= s.pausedUntil.Load() {
+	if asksAI && len(unknown) > 0 && time.Now().Unix() >= s.pausedUntil.Load() && s.asking.TryLock() {
+		defer s.asking.Unlock()
+		unknown = unknown[:min(len(unknown), maxAskedAI)]
 		if err := s.askAI(ctx, unknown, categories); err != nil {
 			s.pausedUntil.Store(time.Now().Add(categoryPause).Unix())
 			zap.L().Warn("Failed to categorise bills", zap.Int("bills", len(unknown)), zap.Error(err))

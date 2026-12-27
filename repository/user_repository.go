@@ -248,6 +248,9 @@ func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, ta
 		`UPDATE tab_taps SET user_id = $2 WHERE user_id = $1`,
 		`UPDATE groups SET default_split = REPLACE(default_split::TEXT, $1, $2)::JSONB WHERE default_split::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE suggestions SET suggested_by = $2 WHERE suggested_by = $1`,
+		// Someone who is in a couple already stays in that one.
+		`UPDATE groups SET couples = (SELECT COALESCE(jsonb_agg(p), '[]') FROM jsonb_array_elements(couples) p WHERE NOT p ? $1)
+		 WHERE couples::TEXT LIKE '%' || $1 || '%' AND EXISTS (SELECT 1 FROM jsonb_array_elements(couples) p WHERE p ? $2 AND NOT p ? $1)`,
 		`UPDATE groups SET couples = REPLACE(couples::TEXT, $1, $2)::JSONB WHERE couples::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE recurring_bills SET bill = REPLACE(bill::TEXT, $1, $2)::JSONB WHERE bill::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE expense_history SET before = REPLACE(before::TEXT, $1, $2)::JSONB, after = REPLACE(after::TEXT, $1, $2)::JSONB

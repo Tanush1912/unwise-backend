@@ -17,12 +17,15 @@ func NewCategoryHandlers(categoryService *services.CategoryService) *CategoryHan
 	return &CategoryHandlers{categoryService: categoryService}
 }
 
-func (h *CategoryHandlers) RegisterRoutes(r chi.Router) {
+func (h *CategoryHandlers) RegisterRoutes(r chi.Router, addDue func(http.Handler) http.Handler) {
 	r.Get("/groups/{groupID}/categories", handle(h.member, func(ctx context.Context, groupID string, _ struct{}) (any, error) {
-		return h.categoryService.ByGroup(ctx, groupID)
+		return h.categoryService.ByGroup(ctx, groupID, false)
+	}))
+	r.Post("/groups/{groupID}/categories", handle(h.member, func(ctx context.Context, groupID string, _ struct{}) (any, error) {
+		return h.categoryService.ByGroup(ctx, groupID, true)
 	}))
 	r.Put("/expenses/{expenseID}/category", h.choose)
-	r.Get("/spending", h.spending)
+	r.With(addDue).Get("/spending", h.spending)
 }
 
 func (h *CategoryHandlers) member(r *http.Request) (string, error) {

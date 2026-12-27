@@ -167,7 +167,7 @@ func main() {
 		tabHandlers.RegisterRoutes(r)
 		budgetHandlers.RegisterRoutes(r.With(recurringHandlers.AddDue))
 		memoryHandlers.RegisterRoutes(r)
-		categoryHandlers.RegisterRoutes(r)
+		categoryHandlers.RegisterRoutes(r, recurringHandlers.AddDue)
 		recurringHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})
