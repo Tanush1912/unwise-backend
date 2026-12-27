@@ -94,7 +94,12 @@ func (s *CategoryService) Choose(ctx context.Context, expenseID, userID, categor
 }
 
 // Spending adds up what someone spent in all of their groups in the last year.
-func (s *CategoryService) Spending(ctx context.Context, userID string) (*models.Spending, error) {
+// The day is the one where the person is.
+func (s *CategoryService) Spending(ctx context.Context, userID, today string) (*models.Spending, error) {
+	until, err := time.Parse(time.DateOnly, today)
+	if err != nil || time.Since(until).Abs() > 48*time.Hour {
+		until = time.Now()
+	}
 	groups, err := s.groupRepo.GetByUserID(ctx, userID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting groups", err)
@@ -104,8 +109,7 @@ func (s *CategoryService) Spending(ctx context.Context, userID string) (*models.
 		groupIDs = append(groupIDs, group.ID)
 	}
 	s.fill(ctx, groupIDs, true)
-	// A day more, because it can be tomorrow already where the person is.
-	bills, err := s.repo.Spending(ctx, userID, time.Now().AddDate(-1, 0, -1).Format(time.DateOnly))
+	bills, err := s.repo.Spending(ctx, userID, until.AddDate(-1, 0, 0).Format(time.DateOnly), until.Format(time.DateOnly))
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting spending", err)
 	}

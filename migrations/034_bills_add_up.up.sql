@@ -7,19 +7,19 @@ SET lock_timeout = '5s';
 CREATE FUNCTION check_bill_adds_up() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     bill expenses%ROWTYPE;
-    bill_id TEXT;
+    key TEXT := CASE WHEN TG_TABLE_NAME = 'expenses' THEN 'id' ELSE 'expense_id' END;
 BEGIN
-    bill_id := CASE WHEN TG_TABLE_NAME = 'expenses' THEN to_jsonb(NEW) ->> 'id' ELSE to_jsonb(COALESCE(NEW, OLD)) ->> 'expense_id' END;
-    SELECT * INTO bill FROM expenses WHERE id = bill_id;
-    -- Gone, together with everything on it. Two bills from January 2026 never added up, and must not
-    -- keep a guest on them from joining. They are checked once someone changes them.
-    IF NOT FOUND OR bill.updated_at < '2026-12-01' THEN
-        RETURN NULL;
-    END IF;
-    IF bill.total_amount <> (SELECT COALESCE(SUM(amount), 0) FROM expense_splits WHERE expense_id = bill_id)
-       OR bill.total_amount <> (SELECT COALESCE(SUM(amount_paid), 0) FROM expense_payers WHERE expense_id = bill_id) THEN
-        RAISE EXCEPTION 'bill % does not add up', bill_id USING ERRCODE = 'check_violation';
-    END IF;
+    -- Both bills, when something moves from one to the other. Bills that are gone, together with
+    -- everything on them, are not found. Two from January 2026 never added up, and must not keep a
+    -- guest on them from joining. They are checked once someone changes them.
+    FOR bill IN
+        SELECT * FROM expenses WHERE id IN (to_jsonb(OLD) ->> key, to_jsonb(NEW) ->> key) AND updated_at >= '2026-12-01'
+    LOOP
+        IF bill.total_amount <> (SELECT COALESCE(SUM(amount), 0) FROM expense_splits WHERE expense_id = bill.id)
+           OR bill.total_amount <> (SELECT COALESCE(SUM(amount_paid), 0) FROM expense_payers WHERE expense_id = bill.id) THEN
+            RAISE EXCEPTION 'bill % does not add up', bill.id USING ERRCODE = 'check_violation';
+        END IF;
+    END LOOP;
     RETURN NULL;
 END $$;
 

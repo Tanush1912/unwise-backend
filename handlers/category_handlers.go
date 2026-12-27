@@ -58,6 +58,6 @@ func (h *CategoryHandlers) spending(w http.ResponseWriter, r *http.Request) {
 		handleError(w, err)
 		return
 	}
-	spending, err := h.categoryService.Spending(r.Context(), userID)
+	spending, err := h.categoryService.Spending(r.Context(), userID, r.URL.Query().Get("today"))
 	respond(w, spending, err)
 }

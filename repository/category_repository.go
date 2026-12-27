@@ -66,20 +66,20 @@ func (r *CategoryRepository) ByGroup(ctx context.Context, groupID string) (map[s
 	return categories, nil
 }
 
-// Spending returns the bills since a date that this person paid for or had a share of, in the
+// Spending returns the bills after one date and up to another that this person paid for or had a share of, in the
 // groups they are in now.
-func (r *CategoryRepository) Spending(ctx context.Context, userID, since string) ([]models.SpendingBill, error) {
+func (r *CategoryRepository) Spending(ctx context.Context, userID, after, until string) ([]models.SpendingBill, error) {
 	rows, err := r.db.Pool.Query(ctx, `
 		SELECT e.id, e.group_id, e.description, e.date_only::TEXT, e.currency, COALESCE(e.spent_on, 'other'), e.recurring_id IS NOT NULL,
 		       COALESCE((SELECT SUM(amount) FROM expense_splits WHERE expense_id = e.id AND user_id = $1), 0)::FLOAT8 AS share,
 		       COALESCE((SELECT SUM(amount_paid) FROM expense_payers WHERE expense_id = e.id AND user_id = $1), 0)::FLOAT8 AS paid,
 		       ARRAY(SELECT DISTINCT user_id FROM expense_splits WHERE expense_id = e.id AND amount > 0 AND user_id <> $1)::TEXT[]
 		FROM expenses e
-		WHERE e.category = 'EXPENSE' AND e.date_only >= $2::DATE
+		WHERE e.category = 'EXPENSE' AND e.date_only > $2::DATE AND e.date_only <= $3::DATE
 		  AND e.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)
 		  AND (EXISTS (SELECT 1 FROM expense_splits WHERE expense_id = e.id AND user_id = $1 AND amount > 0)
 		       OR EXISTS (SELECT 1 FROM expense_payers WHERE expense_id = e.id AND user_id = $1 AND amount_paid > 0))
-		ORDER BY e.date_only DESC, e.created_at DESC`, userID, since)
+		ORDER BY e.date_only DESC, e.created_at DESC`, userID, after, until)
 	if err != nil {
 		return nil, fmt.Errorf("getting spending: %w", err)
 	}
