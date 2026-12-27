@@ -24,9 +24,6 @@ func (m *mockExpenseRepo) GetTransactionsByGroupID(ctx context.Context, groupID 
 func (m *mockExpenseRepo) GetRecentTransactionsForUser(ctx context.Context, userID string, limit int) ([]models.Expense, error) {
 	return nil, nil
 }
-func (m *mockExpenseRepo) GetUserBalanceInGroup(ctx context.Context, groupID, userID string) (float64, error) {
-	return 0, nil
-}
 func (m *mockExpenseRepo) GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error) {
 	return nil, nil, nil, nil
 }
@@ -101,12 +98,6 @@ func (m *mockExpenseRepo) GetGroupBalancesByUserID(ctx context.Context, userID s
 }
 func (m *mockExpenseRepo) GetGroupMemberBalances(ctx context.Context, groupID string) (map[string]map[string]float64, error) {
 	return m.balances, nil
-}
-func (m *mockExpenseRepo) GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error) {
-	return nil, nil
-}
-func (m *mockExpenseRepo) GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error) {
-	return nil, nil
 }
 
 func (m *mockExpenseRepo) Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error) {

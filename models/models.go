@@ -241,11 +241,12 @@ type Adjustment struct {
 }
 
 type ExpensePayer struct {
-	ID         string    `json:"id" db:"id"`
-	ExpenseID  string    `json:"expense_id" db:"expense_id"`
+	// No screen needs what is left out, and there are a few of these for each bill.
+	ID         string    `json:"-" db:"id"`
+	ExpenseID  string    `json:"-" db:"expense_id"`
 	UserID     string    `json:"user_id" db:"user_id"`
 	AmountPaid float64   `json:"amount_paid" db:"amount_paid"`
-	CreatedAt  time.Time `json:"created_at" db:"created_at"`
+	CreatedAt  time.Time `json:"-" db:"created_at"`
 }
 
 type Transaction struct {
@@ -261,14 +262,15 @@ type Transaction struct {
 }
 
 type ExpenseSplit struct {
-	ID         string    `json:"id" db:"id"`
-	ExpenseID  string    `json:"expense_id" db:"expense_id"`
+	// No screen needs what is left out, and there are a few of these for each bill.
+	ID         string    `json:"-" db:"id"`
+	ExpenseID  string    `json:"-" db:"expense_id"`
 	UserID     string    `json:"user_id" db:"user_id"`
 	Amount     float64   `json:"amount" db:"amount"`
 	Percentage *float64  `json:"percentage,omitempty" db:"percentage"`
 	Shares     *float64  `json:"shares,omitempty" db:"shares"`
-	CreatedAt  time.Time `json:"created_at" db:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
+	CreatedAt  time.Time `json:"-" db:"created_at"`
+	UpdatedAt  time.Time `json:"-" db:"updated_at"`
 	UserName   string    `json:"user_name,omitempty"`
 }
 

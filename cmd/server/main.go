@@ -114,6 +114,8 @@ func main() {
 	r.Use(authmiddleware.ZapLogger(logger))
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(60 * time.Second))
+	// Cloud Run does not do this by itself, and a list of bills gets twelve times smaller.
+	r.Use(middleware.Compress(5, "application/json", "text/csv"))
 	r.Use(authmiddleware.SecurityHeaders)
 	r.Use(authmiddleware.MaxBodySize(cfg.MaxBodySize))
 	if cfg.Env == "production" {
