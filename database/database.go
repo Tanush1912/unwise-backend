@@ -24,7 +24,14 @@ type DB struct {
 
 func New(databaseURL string) (*DB, error) {
 	zap.L().Info("Initializing database connection pool")
-	pool, err := pgxpool.New(context.Background(), databaseURL)
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("reading database address: %w", err)
+	}
+	// Opening the app asks several things at once, and a new connection takes longer than the answer. Two servers
+	// can run at the same time, and the database takes 60 connections.
+	config.MaxConns, config.MinIdleConns = 10, 4
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		zap.L().Error("Failed to create connection pool", zap.Error(err))
 		return nil, fmt.Errorf("creating connection pool: %w", err)
