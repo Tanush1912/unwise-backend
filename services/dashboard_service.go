@@ -69,6 +69,11 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 
 	for i := range groups {
 		groups[i].Balances = groupBalances[groups[i].ID]
+		for _, b := range groups[i].Balances {
+			if b.Currency == groups[i].Currency {
+				groups[i].MyBalanceInGroup = b.Amount
+			}
+		}
 	}
 
 	recentExpenses, err := s.expenseRepo.GetRecentTransactionsForUser(ctx, userID, RecentTransactionsLimit)

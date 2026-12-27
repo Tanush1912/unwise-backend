@@ -87,6 +87,9 @@ func (r *commentRepository) GetCommentsByExpenseID(ctx context.Context, expenseI
 		c.Reactions = []models.CommentReaction{}
 		comments = append(comments, c)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	for i := range comments {
 		commentMap[comments[i].ID] = &comments[i]
@@ -128,6 +131,9 @@ func (r *commentRepository) GetCommentsByExpenseID(ctx context.Context, expenseI
 		if parentComment, exists := commentMap[r.CommentID]; exists {
 			parentComment.Reactions = append(parentComment.Reactions, r)
 		}
+	}
+	if err := rRows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	return comments, nil

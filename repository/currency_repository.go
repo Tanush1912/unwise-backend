@@ -38,6 +38,9 @@ func (r *currencyRepository) GetAll(ctx context.Context) ([]models.Currency, err
 		}
 		currencies = append(currencies, c)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	return currencies, nil
 }

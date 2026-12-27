@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"unwise-backend/database"
@@ -28,7 +29,7 @@ type GroupService interface {
 	AddPlaceholderMember(ctx context.Context, groupID, userID, name string) error
 	RemoveMember(ctx context.Context, groupID, userID, memberToRemoveID string) error
 	GetTransactions(ctx context.Context, groupID, userID string) ([]models.Transaction, error)
-	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement) ([]models.Expense, error)
+	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool) ([]models.Expense, error)
 	GetBalancesEdgeList(ctx context.Context, groupID, userID, convertTo string) (*models.GroupBalancesEdgeResponse, error)
 }
 
@@ -67,6 +68,14 @@ func (s *groupService) GetByID(ctx context.Context, groupID, userID string) (*mo
 			return nil, apperrors.GroupNotFound()
 		}
 		return nil, apperrors.DatabaseError("getting group", err)
+	}
+
+	balances, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting group member balances", err)
+	}
+	for i := range group.Members {
+		group.Members[i].Balance = balances[group.Members[i].ID][group.DefaultCurrency]
 	}
 
 	return group, nil
@@ -477,8 +486,9 @@ func (s *groupService) getUserWithCache(ctx context.Context, userID string, cach
 }
 
 // CreateSettlements records payments between members. They are saved together, so a debt
-// spread over several currencies is never left half settled.
-func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement) ([]models.Expense, error) {
+// spread over several currencies is never left half settled. With mustBeOwed, each one has to
+// match a current debt, so settling the same debt from two phones cannot reverse it.
+func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool) ([]models.Expense, error) {
 	if err := s.requireMembership(ctx, groupID, requesterID); err != nil {
 		return nil, err
 	}
@@ -530,6 +540,23 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
+		if mustBeOwed {
+			if err := s.groupRepo.WithTx(q).Lock(ctx, groupID); err != nil {
+				return apperrors.DatabaseError("locking group", err)
+			}
+			balances, err := txRepo.GetGroupMemberBalances(ctx, groupID)
+			if err != nil {
+				return apperrors.DatabaseError("getting group member balances", err)
+			}
+			debts := settlementsFor(balances)
+			for _, e := range expenses {
+				if !slices.ContainsFunc(debts, func(d models.Settlement) bool {
+					return d.FromUserID == *e.PaidByUserID && d.ToUserID == e.Splits[0].UserID && d.Currency == e.Currency && e.TotalAmount < d.Amount+BalanceThreshold
+				}) {
+					return apperrors.DebtsChanged()
+				}
+			}
+		}
 		for i := range expenses {
 			if err := txRepo.Create(ctx, &expenses[i]); err != nil {
 				return apperrors.DatabaseError("creating payment transaction", err)

@@ -5,6 +5,8 @@ import (
 )
 
 type User struct {
+	// workaround: as in DashboardGroup, the balance in the group's default currency.
+	Balance       float64    `json:"balance"`
 	ID            string     `json:"id" db:"id"`
 	Email         string     `json:"email" db:"email"`
 	Name          string     `json:"name" db:"name"`
@@ -210,12 +212,14 @@ type DashboardMetrics struct {
 }
 
 type DashboardGroup struct {
-	ID             string           `json:"id"`
-	Name           string           `json:"name"`
-	AvatarURL      *string          `json:"avatar_url,omitempty"`
-	Currency       string           `json:"currency"`
-	Balances       []CurrencyAmount `json:"balances"`
-	LastActivityAt time.Time        `json:"last_activity_at"`
+	// workaround: pages opened before the multi-currency release read this; remove once that is out everywhere.
+	MyBalanceInGroup float64          `json:"my_balance_in_group"`
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	AvatarURL        *string          `json:"avatar_url,omitempty"`
+	Currency         string           `json:"currency"`
+	Balances         []CurrencyAmount `json:"balances"`
+	LastActivityAt   time.Time        `json:"last_activity_at"`
 }
 
 type Comment struct {

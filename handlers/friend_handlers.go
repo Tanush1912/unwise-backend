@@ -78,13 +78,18 @@ func (h *Handlers) RemoveFriend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) SearchPotentialFriends(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
 	query := r.URL.Query().Get("q")
 	if query == "" {
 		respondJSON(w, http.StatusOK, []interface{}{})
 		return
 	}
 
-	results, err := h.friendService.SearchPotentialFriends(r.Context(), query)
+	results, err := h.friendService.SearchPotentialFriends(r.Context(), userID, query)
 	if err != nil {
 		handleError(w, err)
 		return

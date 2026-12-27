@@ -17,6 +17,7 @@ type GroupRepository interface {
 	Update(ctx context.Context, group *models.Group) error
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
+	Lock(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	AddMember(ctx context.Context, groupID, userID string) error
 	RemoveMember(ctx context.Context, groupID, userID string) error
@@ -100,6 +101,9 @@ func (r *groupRepository) GetByUserID(ctx context.Context, userID string) ([]mod
 		groups = append(groups, group)
 		groupIDs = append(groupIDs, group.ID)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	if len(groupIDs) == 0 {
 		return []models.Group{}, nil
@@ -135,6 +139,9 @@ func (r *groupRepository) GetByUserID(ctx context.Context, userID string) ([]mod
 			g.Members = append(g.Members, user)
 			g.MemberCount++
 		}
+	}
+	if err := mRows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	return groups, nil
@@ -180,6 +187,14 @@ func (r *groupRepository) UpdateDefaultCurrency(ctx context.Context, groupID str
 	_, err := r.getQuerier().Exec(ctx, query, currency, groupID)
 	if err != nil {
 		return fmt.Errorf("updating group default currency: %w", err)
+	}
+	return nil
+}
+
+// Lock holds back other settlements and new expenses in the group until the transaction ends.
+func (r *groupRepository) Lock(ctx context.Context, id string) error {
+	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM groups WHERE id = $1 FOR UPDATE`, id); err != nil {
+		return fmt.Errorf("locking group: %w", err)
 	}
 	return nil
 }
@@ -239,6 +254,9 @@ func (r *groupRepository) GetMembers(ctx context.Context, groupID string) ([]mod
 		}
 		members = append(members, user)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	return members, nil
 }
@@ -281,6 +299,9 @@ func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID 
 			return nil, fmt.Errorf("scanning group: %w", err)
 		}
 		groups = append(groups, group)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	return groups, nil
@@ -358,6 +379,9 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 			UpdatedAt:     uUpdatedAt,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	result := make([]models.Group, 0, len(groupOrder))
 	for _, id := range groupOrder {
@@ -390,6 +414,9 @@ func (r *groupRepository) GetCommonGroups(ctx context.Context, userID1, userID2 
 			return nil, fmt.Errorf("scanning group: %w", err)
 		}
 		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 	return groups, nil
 }

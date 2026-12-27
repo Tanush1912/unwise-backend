@@ -383,7 +383,18 @@ func (s *importService) importExpenseRow(ctx context.Context, repo repository.Ex
 		}
 	}
 
-	payerShare := row.Cost - totalOwed
+	// Splitwise only gives each person's net amount, so what the payers covered for
+	// themselves is divided between them.
+	payerCount := 0
+	for _, balance := range row.Balances {
+		if balance > AmountTolerance {
+			payerCount++
+		}
+	}
+	if payerCount == 0 {
+		return fmt.Errorf("skipped %q because nobody owes anything for it", row.Description)
+	}
+	payerShare := (row.Cost - totalOwed) / float64(payerCount)
 
 	for memberName, balance := range row.Balances {
 		userID, ok := memberMapping[memberName]
@@ -417,46 +428,26 @@ func (s *importService) importExpenseRow(ctx context.Context, repo repository.Ex
 		}
 	}
 
-	if len(payers) == 0 {
-		var maxPayer string
-		var maxBalance float64
-		for memberName, balance := range row.Balances {
-			if balance > maxBalance {
-				maxBalance = balance
-				maxPayer = memberName
-			}
-		}
-		if maxPayer != "" {
-			if userID, ok := memberMapping[maxPayer]; ok {
-				payers = append(payers, models.ExpensePayer{
-					ID:         uuid.New().String(),
-					ExpenseID:  expenseID,
-					UserID:     userID,
-					AmountPaid: row.Cost,
-				})
-			}
-		}
-	}
-
 	expense := &models.Expense{
 		ID:          expenseID,
 		GroupID:     groupID,
 		TotalAmount: row.Cost,
 		Currency:    row.Currency,
 		Description: row.Description,
-		Type:        models.ExpenseTypeEqual,
+		Type:        models.ExpenseTypeExactAmount,
 		Category:    models.TransactionCategoryExpense,
 		DateISO:     row.Date,
 		Date:        row.Date.Format("2006-01-02"),
 		Time:        "12:00",
 		Payers:      payers,
 	}
+	roundToCents(expense, splits)
 
 	if err := repo.Create(ctx, expense); err != nil {
 		return fmt.Errorf("creating expense: %w", err)
 	}
 
-	for _, payer := range payers {
+	for _, payer := range expense.Payers {
 		if err := repo.CreatePayer(ctx, &payer); err != nil {
 			return fmt.Errorf("creating payer: %w", err)
 		}

@@ -83,9 +83,6 @@ func (m *mockExpenseRepo) GetPairwiseBalances(ctx context.Context, userID, frien
 func (m *mockExpenseRepo) GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error) {
 	return nil, nil
 }
-func (m *mockExpenseRepo) TransferExpenses(ctx context.Context, fromUserID, toUserID string) error {
-	return nil
-}
 
 func (m *mockExpenseRepo) WithTx(tx database.Querier) repository.ExpenseRepository { return m }
 
@@ -112,6 +109,7 @@ func (m *mockGroupRepo) UpdateAvatarURL(ctx context.Context, groupID, avatarURL 
 func (m *mockGroupRepo) UpdateDefaultCurrency(ctx context.Context, groupID, currency string) error {
 	return nil
 }
+func (m *mockGroupRepo) Lock(ctx context.Context, id string) error { return nil }
 func (m *mockGroupRepo) Delete(ctx context.Context, id string) error { return nil }
 func (m *mockGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {
 	return nil

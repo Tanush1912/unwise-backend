@@ -40,7 +40,6 @@ type ExpenseRepository interface {
 	GetGroupMemberBalances(ctx context.Context, groupID string) (map[string]map[string]float64, error)
 	GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error)
 	GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error)
-	TransferExpenses(ctx context.Context, fromUserID, toUserID string) error
 	WithTx(tx database.Querier) ExpenseRepository
 }
 
@@ -128,6 +127,9 @@ func (r *expenseRepository) GetByGroupID(ctx context.Context, groupID string) ([
 		}
 		expenses = append(expenses, expense)
 		expenseIDs = append(expenseIDs, expense.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	if len(expenseIDs) > 0 {
@@ -264,6 +266,9 @@ func (r *expenseRepository) GetSplits(ctx context.Context, expenseID string) ([]
 		}
 		splits = append(splits, split)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	return splits, nil
 }
@@ -316,6 +321,9 @@ func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID strin
 		items = append(items, item)
 		itemIDs = append(itemIDs, item.ID)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	if len(itemIDs) == 0 {
 		return items, nil
@@ -342,6 +350,9 @@ func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID strin
 		if item, ok := itemMap[a.ReceiptItemID]; ok {
 			item.Assignments = append(item.Assignments, a)
 		}
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	return items, nil
@@ -377,6 +388,9 @@ func (r *expenseRepository) GetReceiptItemAssignments(ctx context.Context, recei
 			return nil, fmt.Errorf("scanning receipt item assignment: %w", err)
 		}
 		assignments = append(assignments, assignment)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	return assignments, nil
@@ -450,6 +464,9 @@ func (r *expenseRepository) GetTransactionsByGroupID(ctx context.Context, groupI
 		transactions = append(transactions, t)
 		transactionIDs = append(transactionIDs, t.ID)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	if len(transactionIDs) == 0 {
 		return []models.Transaction{}, nil
@@ -501,6 +518,9 @@ func (r *expenseRepository) GetPayers(ctx context.Context, expenseID string) ([]
 			return nil, fmt.Errorf("scanning expense payer: %w", err)
 		}
 		payers = append(payers, payer)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	return payers, nil
@@ -557,6 +577,9 @@ func (r *expenseRepository) GetRecentTransactionsForUser(ctx context.Context, us
 		}
 		expenses = append(expenses, expense)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	return expenses, nil
 }
@@ -594,8 +617,8 @@ func (r *expenseRepository) GetUserTotalBalance(ctx context.Context, userID stri
 		SELECT 
 			currency,
 			COALESCE(SUM(balance), 0) as total_net,
-			COALESCE(SUM(CASE WHEN balance < -0.01 THEN ABS(balance) ELSE 0 END), 0) as total_owe,
-			COALESCE(SUM(CASE WHEN balance > 0.01 THEN balance ELSE 0 END), 0) as total_owed
+			COALESCE(SUM(CASE WHEN balance <= -0.005 THEN ABS(balance) ELSE 0 END), 0) as total_owe,
+			COALESCE(SUM(CASE WHEN balance >= 0.005 THEN balance ELSE 0 END), 0) as total_owed
 		FROM group_currency_nets
 		GROUP BY currency
 	`
@@ -613,15 +636,18 @@ func (r *expenseRepository) GetUserTotalBalance(ctx context.Context, userID stri
 		if err := rows.Scan(&currency, &totalNet, &totalOwe, &totalOwed); err != nil {
 			return nil, nil, nil, fmt.Errorf("scanning balance row: %w", err)
 		}
-		if math.Abs(totalNet) > 0.01 {
+		if math.Abs(totalNet) >= 0.005 {
 			totalBalances = append(totalBalances, models.CurrencyAmount{Currency: currency, Amount: totalNet})
 		}
-		if totalOwe > 0.01 {
+		if totalOwe >= 0.005 {
 			oweBalances = append(oweBalances, models.CurrencyAmount{Currency: currency, Amount: totalOwe})
 		}
-		if totalOwed > 0.01 {
+		if totalOwed >= 0.005 {
 			owedBalances = append(owedBalances, models.CurrencyAmount{Currency: currency, Amount: totalOwed})
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	return totalBalances, oweBalances, owedBalances, nil
@@ -659,6 +685,9 @@ func (r *expenseRepository) GetSplitsByExpenseIDs(ctx context.Context, expenseID
 		}
 		result[split.ExpenseID] = append(result[split.ExpenseID], split)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 	return result, nil
 }
 
@@ -683,6 +712,9 @@ func (r *expenseRepository) GetPayersByExpenseIDs(ctx context.Context, expenseID
 			return nil, fmt.Errorf("scanning payer: %w", err)
 		}
 		result[payer.ExpenseID] = append(result[payer.ExpenseID], payer)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 	return result, nil
 }
@@ -729,9 +761,12 @@ func (r *expenseRepository) GetGroupBalancesByUserID(ctx context.Context, userID
 		if err := rows.Scan(&groupID, &balance.Currency, &balance.Amount); err != nil {
 			return nil, fmt.Errorf("scanning balance: %w", err)
 		}
-		if math.Abs(balance.Amount) > 0.01 {
+		if math.Abs(balance.Amount) >= 0.005 {
 			result[groupID] = append(result[groupID], balance)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 	return result, nil
 }
@@ -778,6 +813,9 @@ func (r *expenseRepository) GetGroupMemberBalances(ctx context.Context, groupID 
 		}
 		result[userID][currency] = balance
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 	return result, nil
 }
 func (r *expenseRepository) GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error) {
@@ -821,13 +859,16 @@ func (r *expenseRepository) GetPairwiseBalances(ctx context.Context, userID, fri
 			return nil, fmt.Errorf("scanning pairwise balance: %w", err)
 		}
 
-		if userNet > 0.01 && friendNet < -0.01 {
+		if userNet >= 0.005 && friendNet <= -0.005 {
 			result[groupID] = math.Min(userNet, math.Abs(friendNet))
-		} else if userNet < -0.01 && friendNet > 0.01 {
+		} else if userNet <= -0.005 && friendNet >= 0.005 {
 			result[groupID] = -math.Min(math.Abs(userNet), friendNet)
 		} else {
 			result[groupID] = 0
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 	return result, nil
 }
@@ -848,6 +889,9 @@ func (r *expenseRepository) GetPairwiseBalancesAllFriends(ctx context.Context, u
 		}
 		groupIDs = append(groupIDs, gid)
 	}
+	if err := groupRows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	if len(groupIDs) == 0 {
 		return make(map[string]map[string]float64), nil
@@ -867,6 +911,9 @@ func (r *expenseRepository) GetPairwiseBalancesAllFriends(ctx context.Context, u
 			return nil, fmt.Errorf("scanning friend id: %w", err)
 		}
 		friendSet[fid] = true
+	}
+	if err := friendRows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	allGroupBalances, err := r.GetGroupMemberBalancesBatch(ctx, groupIDs)
@@ -891,9 +938,9 @@ func (r *expenseRepository) GetPairwiseBalancesAllFriends(ctx context.Context, u
 		var debtors []personBalance
 
 		for uid, balance := range memberBalances {
-			if balance > 0.01 {
+			if balance >= 0.005 {
 				creditors = append(creditors, personBalance{uid, balance})
-			} else if balance < -0.01 {
+			} else if balance <= -0.005 {
 				debtors = append(debtors, personBalance{uid, math.Abs(balance)})
 			}
 		}
@@ -921,10 +968,10 @@ func (r *expenseRepository) GetPairwiseBalancesAllFriends(ctx context.Context, u
 			creditors[0].balance -= amount
 			debtors[0].balance -= amount
 
-			if creditors[0].balance < 0.01 {
+			if creditors[0].balance < 0.005 {
 				creditors = creditors[1:]
 			}
-			if debtors[0].balance < 0.01 {
+			if debtors[0].balance < 0.005 {
 				debtors = debtors[1:]
 			}
 		}
@@ -944,7 +991,7 @@ func (r *expenseRepository) GetPairwiseBalancesAllFriends(ctx context.Context, u
 				}
 			}
 
-			if math.Abs(balanceWithFriend) > 0.01 {
+			if math.Abs(balanceWithFriend) >= 0.005 {
 				if _, exists := result[friendID]; !exists {
 					result[friendID] = make(map[string]float64)
 				}
@@ -1002,27 +1049,8 @@ func (r *expenseRepository) GetGroupMemberBalancesBatch(ctx context.Context, gro
 		}
 		result[groupID][userID] = balance
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 	return result, nil
-}
-
-func (r *expenseRepository) TransferExpenses(ctx context.Context, fromUserID, toUserID string) error {
-	payerQuery := `UPDATE expense_payers SET user_id = $1 WHERE user_id = $2`
-	_, err := r.getQuerier().Exec(ctx, payerQuery, toUserID, fromUserID)
-	if err != nil {
-		return fmt.Errorf("transferring expense payers: %w", err)
-	}
-
-	splitQuery := `UPDATE expense_splits SET user_id = $1 WHERE user_id = $2`
-	_, err = r.getQuerier().Exec(ctx, splitQuery, toUserID, fromUserID)
-	if err != nil {
-		return fmt.Errorf("transferring expense splits: %w", err)
-	}
-
-	expenseQuery := `UPDATE expenses SET paid_by_user_id = $1 WHERE paid_by_user_id = $2`
-	_, err = r.getQuerier().Exec(ctx, expenseQuery, toUserID, fromUserID)
-	if err != nil {
-		return fmt.Errorf("transferring expenses paid_by: %w", err)
-	}
-
-	return nil
 }

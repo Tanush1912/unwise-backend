@@ -305,7 +305,8 @@ type SettleUpRequest struct {
 	ReceiverID string  `json:"receiver_id"`
 	Amount     float64 `json:"amount"`
 	Currency   string  `json:"currency"`
-	// Several payments saved together. Used instead of the fields above.
+	// Settles debts exactly as shown on screen, together. Used instead of the fields above,
+	// which record a payment of any size.
 	Payments []models.Settlement `json:"payments"`
 }
 
@@ -332,7 +333,7 @@ func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
 		payments = []models.Settlement{{FromUserID: req.PayerID, ToUserID: req.ReceiverID, Amount: req.Amount, Currency: req.Currency}}
 	}
 
-	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments)
+	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments, len(req.Payments) > 0)
 	if err != nil {
 		handleError(w, err)
 		return

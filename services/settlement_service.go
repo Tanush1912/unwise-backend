@@ -69,8 +69,13 @@ func (s *settlementService) CalculateSettlements(ctx context.Context, groupID, u
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting group member balances", err)
 	}
+	return settlementsFor(balancesByCurrency), nil
+}
+
+// settlementsFor turns balances (user, then currency) into who pays whom.
+func settlementsFor(balances map[string]map[string]float64) []models.Settlement {
 	currencyBalances := make(map[string]map[string]float64)
-	for userID, currencyMap := range balancesByCurrency {
+	for userID, currencyMap := range balances {
 		for currency, balance := range currencyMap {
 			if currencyBalances[currency] == nil {
 				currencyBalances[currency] = make(map[string]float64)
@@ -79,14 +84,11 @@ func (s *settlementService) CalculateSettlements(ctx context.Context, groupID, u
 		}
 	}
 
-	var allSettlements []models.Settlement
-
+	var settlements []models.Settlement
 	for _, currency := range slices.Sorted(maps.Keys(currencyBalances)) {
-		settlements := calculateSettlementsForCurrency(currencyBalances[currency], currency)
-		allSettlements = append(allSettlements, settlements...)
+		settlements = append(settlements, calculateSettlementsForCurrency(currencyBalances[currency], currency)...)
 	}
-
-	return allSettlements, nil
+	return settlements
 }
 
 func calculateSettlementsForCurrency(balances map[string]float64, currency string) []models.Settlement {

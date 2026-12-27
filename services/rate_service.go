@@ -23,6 +23,7 @@ type RateService struct {
 	mu    sync.Mutex
 	rates map[string]float64
 	next  time.Time
+	err   error
 }
 
 func NewRateService() *RateService {
@@ -33,10 +34,12 @@ func (s *RateService) latest(ctx context.Context) (map[string]float64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Now().Before(s.next) {
-		return s.rates, nil
+		return s.rates, s.err
 	}
-	if err := s.fetch(ctx); err != nil {
+	// Not tied to the request: one person leaving the page should not fail it for everyone.
+	if err := s.fetch(context.WithoutCancel(ctx)); err != nil {
 		if s.rates == nil {
+			s.err, s.next = err, time.Now().Add(30*time.Second)
 			return nil, err
 		}
 		// Yesterday's rates are close enough for an estimate. Wait before asking again.
@@ -70,6 +73,7 @@ func (s *RateService) fetch(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK || body.Result != "success" {
 		return fmt.Errorf("exchange rates unavailable: status %d, result %q", resp.StatusCode, body.Result)
 	}
+	s.err = nil
 	s.rates, s.next = body.Rates, time.Unix(body.Next, 0)
 	// Never ask more than hourly, even if the provider's update time is already past.
 	if soonest := time.Now().Add(time.Hour); s.next.Before(soonest) {

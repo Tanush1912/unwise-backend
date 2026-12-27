@@ -331,6 +331,14 @@ func AIServiceError(err error) *AppError {
 	}
 }
 
+func DebtsChanged() *AppError {
+	return &AppError{
+		Type:    ErrorTypeConflict,
+		Code:    CodeInvalidRequest,
+		Message: "Someone already settled this, or the amounts changed. Check the latest balances.",
+	}
+}
+
 func ExchangeRatesUnavailable(err error) *AppError {
 	return &AppError{
 		Type:    ErrorTypeServiceUnavailable,

@@ -53,7 +53,7 @@ func main() {
 	settlementService := services.NewSettlementService(expenseRepo, groupRepo)
 	groupService := services.NewGroupService(groupRepo, userRepo, expenseRepo, settlementService, services.NewRateService(), db)
 	expenseService := services.NewExpenseService(expenseRepo, groupRepo, db)
-	userService := services.NewUserService(userRepo, expenseRepo, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
+	userService := services.NewUserService(userRepo, expenseRepo, db, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 	dashboardService := services.NewDashboardService(userRepo, groupRepo, expenseRepo, userService)
 	friendService := services.NewFriendService(friendRepo, userRepo, groupRepo, expenseRepo, settlementService)
 	commentService := services.NewCommentService(commentRepo, expenseRepo, groupRepo)

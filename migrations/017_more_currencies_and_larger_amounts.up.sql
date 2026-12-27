@@ -1,3 +1,6 @@
+-- Give up quickly instead of queueing every request behind a lock. Safe to run again.
+SET lock_timeout = '5s';
+
 INSERT INTO currencies (code, name, symbol) VALUES
     ('VND', 'Vietnamese Dong', '₫'),
     ('IDR', 'Indonesian Rupiah', 'Rp'),
