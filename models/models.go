@@ -122,6 +122,8 @@ type Expense struct {
 	Payers          []ExpensePayer      `json:"payers,omitempty"`
 	ReceiptItems    []ReceiptItem       `json:"receipt_items,omitempty"`
 	Adjustments     []Adjustment        `json:"adjustments,omitempty"`
+	// RecurringID is set on bills that repeat or repeated.
+	RecurringID *string `json:"recurring_id,omitempty"`
 	// TabVersion is which version of the live tab this expense was made from.
 	TabVersion *int `json:"-"`
 }
@@ -146,6 +148,44 @@ type ExpenseVersion struct {
 	SGST            float64             `json:"sgst"`
 	ServiceCharge   float64             `json:"service_charge"`
 	ReceiptImageURL *string             `json:"receipt_image_url"`
+	RecurringID     *string             `json:"recurring_id,omitempty"`
+}
+
+// Expense makes a new bill that looks like this version.
+func (v *ExpenseVersion) Expense(id, groupID string) (*Expense, []ExpenseSplit) {
+	expense := &Expense{
+		ID: id, GroupID: groupID, Description: v.Description, TotalAmount: v.Amount, Currency: v.Currency,
+		DateISO: v.DateISO, Date: v.Date, Time: v.Time, Type: v.Type, Category: v.Category, ReceiptImageURL: v.ReceiptImageURL,
+		Tax: v.Tax, CGST: v.CGST, SGST: v.SGST, ServiceCharge: v.ServiceCharge, Adjustments: v.Adjustments, RecurringID: v.RecurringID,
+	}
+	for _, p := range v.Payers {
+		expense.Payers = append(expense.Payers, ExpensePayer{UserID: p.UserID, AmountPaid: p.Amount})
+	}
+	splits := []ExpenseSplit{}
+	for _, share := range v.Splits {
+		splits = append(splits, ExpenseSplit{UserID: share.UserID, Amount: share.Amount, Percentage: share.Percentage, Shares: share.Shares})
+	}
+	for _, item := range v.Items {
+		line := ReceiptItem{Name: item.Name, Price: item.Price}
+		for _, person := range item.People {
+			line.Assignments = append(line.Assignments, ReceiptItemAssignment{UserID: person})
+		}
+		expense.ReceiptItems = append(expense.ReceiptItems, line)
+	}
+	return expense, splits
+}
+
+// RecurringBill is a bill that is added again every week, month or year.
+type RecurringBill struct {
+	ID       string          `json:"id"`
+	GroupID  string          `json:"-"`
+	UserID   string          `json:"user_id"`
+	Every    string          `json:"every"`
+	StartOn  time.Time       `json:"start_on"`
+	NextOn   time.Time       `json:"next_on"`
+	TimeZone string          `json:"-"`
+	Bill     *ExpenseVersion `json:"bill"`
+	Problem  string          `json:"problem"`
 }
 
 type VersionShare struct {

@@ -79,6 +79,8 @@ func main() {
 
 	memoryHandlers := handlers.NewMemoryHandlers(services.NewMemoryService(repository.NewMemoryRepository(db), expenseRepo, groupRepo, storageService, cfg.SupabaseMemoriesBucket))
 
+	recurringHandlers := handlers.NewRecurringHandlers(services.NewRecurringService(repository.NewRecurringRepository(db), expenseRepo, groupRepo, db))
+
 	authMiddleware := authmiddleware.NewAuthMiddleware(cfg.SupabaseJWTSecret, cfg.SupabaseURL)
 
 	h := handlers.NewHandlers(
@@ -157,12 +159,13 @@ func main() {
 		r.Get("/groups/{groupID}/wrapped", wrappedHandlers.Get)
 		r.Post("/groups/{groupID}/wrapped", wrappedHandlers.AnswerTrip)
 		r.Post("/groups/{groupID}/wrapped/show", wrappedHandlers.Show)
-		h.RegisterRoutes(r)
+		h.RegisterRoutes(r, recurringHandlers.AddDue)
 		importHandlers.RegisterRoutes(r)
 		linkHandlers.RegisterRoutes(r)
 		tabHandlers.RegisterRoutes(r)
-		budgetHandlers.RegisterRoutes(r)
+		budgetHandlers.RegisterRoutes(r.With(recurringHandlers.AddDue))
 		memoryHandlers.RegisterRoutes(r)
+		recurringHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})
 

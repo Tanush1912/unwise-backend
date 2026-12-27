@@ -149,59 +149,7 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 	roundToCents(expense, splits)
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
-		txRepo := s.expenseRepo.WithTx(q)
-		// Keeps people from joining or leaving until the expense is saved.
-		groupRepo := s.groupRepo.WithTx(q)
-		if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
-			return apperrors.DatabaseError("locking group", err)
-		}
-		if err := checkParticipants(ctx, groupRepo, expense, splits, nil); err != nil {
-			return err
-		}
-		// Together with the expense, so a tab can never stay open after it has been paid.
-		version, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
-		if err != nil {
-			return apperrors.DatabaseError("closing tab", err)
-		}
-		if expense.TabVersion != nil && *expense.TabVersion != version {
-			return apperrors.TabChanged()
-		}
-		if err := txRepo.Create(ctx, expense); err != nil {
-			return apperrors.DatabaseError("creating expense", err)
-		}
-
-		for i := range expense.Payers {
-			expense.Payers[i].ID = uuid.New().String()
-			expense.Payers[i].ExpenseID = expense.ID
-			if err := txRepo.CreatePayer(ctx, &expense.Payers[i]); err != nil {
-				return apperrors.DatabaseError("creating expense payer", err)
-			}
-		}
-
-		for i := range splits {
-			splits[i].ID = uuid.New().String()
-			splits[i].ExpenseID = expense.ID
-			if err := txRepo.CreateSplit(ctx, &splits[i]); err != nil {
-				return apperrors.DatabaseError("creating expense split", err)
-			}
-		}
-
-		for i := range expense.ReceiptItems {
-			expense.ReceiptItems[i].ID = uuid.New().String()
-			expense.ReceiptItems[i].Position = i
-			expense.ReceiptItems[i].ExpenseID = expense.ID
-			if err := txRepo.CreateReceiptItem(ctx, &expense.ReceiptItems[i]); err != nil {
-				return apperrors.DatabaseError("creating receipt item", err)
-			}
-			for j := range expense.ReceiptItems[i].Assignments {
-				expense.ReceiptItems[i].Assignments[j].ID = uuid.New().String()
-				expense.ReceiptItems[i].Assignments[j].ReceiptItemID = expense.ReceiptItems[i].ID
-				if err := txRepo.CreateReceiptItemAssignment(ctx, &expense.ReceiptItems[i].Assignments[j]); err != nil {
-					return apperrors.DatabaseError("creating receipt item assignment", err)
-				}
-			}
-		}
-		return recordChange(ctx, txRepo, action, userID, expense, nil, versionOf(expense, splits))
+		return s.insert(ctx, q, userID, expense, splits, action)
 	})
 
 	if apperrors.IsDuplicateError(err) {
@@ -217,6 +165,63 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 
 	zap.L().Info("Expense created successfully", zap.String("expense_id", expense.ID), zap.String("group_id", expense.GroupID), zap.Float64("amount", expense.TotalAmount))
 	return s.expenseRepo.GetByID(ctx, expense.ID)
+}
+
+// insert saves a new expense that has been checked. Must run in a transaction.
+func (s *expenseService) insert(ctx context.Context, q database.Querier, userID string, expense *models.Expense, splits []models.ExpenseSplit, action string) error {
+	txRepo := s.expenseRepo.WithTx(q)
+	// Keeps people from joining or leaving until the expense is saved.
+	groupRepo := s.groupRepo.WithTx(q)
+	if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
+		return apperrors.DatabaseError("locking group", err)
+	}
+	if err := checkParticipants(ctx, groupRepo, expense, splits, nil); err != nil {
+		return err
+	}
+	// Together with the expense, so a tab can never stay open after it has been paid.
+	version, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
+	if err != nil {
+		return apperrors.DatabaseError("closing tab", err)
+	}
+	if expense.TabVersion != nil && *expense.TabVersion != version {
+		return apperrors.TabChanged()
+	}
+	if err := txRepo.Create(ctx, expense); err != nil {
+		return apperrors.DatabaseError("creating expense", err)
+	}
+
+	for i := range expense.Payers {
+		expense.Payers[i].ID = uuid.New().String()
+		expense.Payers[i].ExpenseID = expense.ID
+		if err := txRepo.CreatePayer(ctx, &expense.Payers[i]); err != nil {
+			return apperrors.DatabaseError("creating expense payer", err)
+		}
+	}
+
+	for i := range splits {
+		splits[i].ID = uuid.New().String()
+		splits[i].ExpenseID = expense.ID
+		if err := txRepo.CreateSplit(ctx, &splits[i]); err != nil {
+			return apperrors.DatabaseError("creating expense split", err)
+		}
+	}
+
+	for i := range expense.ReceiptItems {
+		expense.ReceiptItems[i].ID = uuid.New().String()
+		expense.ReceiptItems[i].Position = i
+		expense.ReceiptItems[i].ExpenseID = expense.ID
+		if err := txRepo.CreateReceiptItem(ctx, &expense.ReceiptItems[i]); err != nil {
+			return apperrors.DatabaseError("creating receipt item", err)
+		}
+		for j := range expense.ReceiptItems[i].Assignments {
+			expense.ReceiptItems[i].Assignments[j].ID = uuid.New().String()
+			expense.ReceiptItems[i].Assignments[j].ReceiptItemID = expense.ReceiptItems[i].ID
+			if err := txRepo.CreateReceiptItemAssignment(ctx, &expense.ReceiptItems[i].Assignments[j]); err != nil {
+				return apperrors.DatabaseError("creating receipt item assignment", err)
+			}
+		}
+	}
+	return recordChange(ctx, txRepo, action, userID, expense, nil, versionOf(expense, splits))
 }
 
 func (s *expenseService) Update(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error) {
@@ -298,6 +303,7 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 		} else if err != nil {
 			return apperrors.DatabaseError("getting expense", err)
 		}
+		expense.RecurringID = existing.RecurringID
 		if err := checkParticipants(ctx, groupRepo, expense, splits, existing); err != nil {
 			return err
 		}

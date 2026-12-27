@@ -68,8 +68,9 @@ func NewHandlers(
 	}
 }
 
-func (h *Handlers) RegisterRoutes(r chi.Router) {
-	r.Get("/dashboard", h.GetDashboard)
+// RegisterRoutes puts addDue before everything that shows balances or bills.
+func (h *Handlers) RegisterRoutes(r chi.Router, addDue func(http.Handler) http.Handler) {
+	r.With(addDue).Get("/dashboard", h.GetDashboard)
 
 	r.Route("/friends", func(r chi.Router) {
 		r.Get("/", h.GetFriends)
@@ -89,13 +90,13 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 		r.Post("/{groupID}/members", h.AddMember)
 		r.Post("/{groupID}/placeholders", h.AddPlaceholderMember)
 		r.Delete("/{groupID}/members/{userID}", h.RemoveMember)
-		r.Get("/{groupID}/expenses", h.GetExpenses)
+		r.With(addDue).Get("/{groupID}/expenses", h.GetExpenses)
 		r.Get("/{groupID}/history", h.GetGroupHistory)
-		r.Get("/{groupID}/transactions", h.GetTransactions)
-		r.Get("/{groupID}/export", h.ExportGroupCSV)
-		r.Get("/{groupID}/balances", h.GetBalances)
+		r.With(addDue).Get("/{groupID}/transactions", h.GetTransactions)
+		r.With(addDue).Get("/{groupID}/export", h.ExportGroupCSV)
+		r.With(addDue).Get("/{groupID}/balances", h.GetBalances)
 		r.Post("/{groupID}/settle", h.SettleUp)
-		r.Get("/{groupID}/settlements", h.GetSettlements)
+		r.With(addDue).Get("/{groupID}/settlements", h.GetSettlements)
 		r.Post("/{groupID}/avatar", h.UploadGroupAvatar)
 	})
 

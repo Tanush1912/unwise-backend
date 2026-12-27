@@ -76,14 +76,14 @@ func (r *expenseRepository) getQuerier() database.Querier {
 func (r *expenseRepository) GetByID(ctx context.Context, id string) (*models.Expense, error) {
 	var expense models.Expense
 	query := `SELECT id, group_id, paid_by_user_id, total_amount, currency, description, 
-	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, adjustments, explanation, created_at, updated_at, 
+	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, adjustments, recurring_id, explanation, created_at, updated_at, 
 	          transaction_timestamp, date_only::TEXT, time_only::TEXT
 	          FROM expenses WHERE id = $1`
 
 	err := r.getQuerier().QueryRow(ctx, query, id).Scan(
 		&expense.ID, &expense.GroupID, &expense.PaidByUserID, &expense.TotalAmount, &expense.Currency,
 		&expense.Description, &expense.ReceiptImageURL, &expense.Type, &expense.Category,
-		&expense.Tax, &expense.CGST, &expense.SGST, &expense.ServiceCharge, &expense.Adjustments, &expense.Explanation,
+		&expense.Tax, &expense.CGST, &expense.SGST, &expense.ServiceCharge, &expense.Adjustments, &expense.RecurringID, &expense.Explanation,
 		&expense.CreatedAt, &expense.UpdatedAt, &expense.DateISO, &expense.Date, &expense.Time,
 	)
 	if err != nil {
@@ -219,13 +219,13 @@ func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense)
 	}
 
 	query := `INSERT INTO expenses (id, group_id, paid_by_user_id, total_amount, currency, description,
-	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, created_at, updated_at, transaction_timestamp, date_only, time_only, adjustments)
-	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW(), $14, $15, $16, $17)`
+	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, created_at, updated_at, transaction_timestamp, date_only, time_only, adjustments, recurring_id)
+	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW(), $14, $15, $16, $17, $18)`
 
 	_, err := r.getQuerier().Exec(ctx, query,
 		expense.ID, expense.GroupID, expense.PaidByUserID, expense.TotalAmount, expense.Currency,
 		expense.Description, expense.ReceiptImageURL, expense.Type, category,
-		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time, expense.Adjustments,
+		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time, expense.Adjustments, expense.RecurringID,
 	)
 	if err != nil {
 		return fmt.Errorf("creating expense: %w", err)

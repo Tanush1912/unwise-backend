@@ -25,7 +25,7 @@ func versionOf(expense *models.Expense, splits []models.ExpenseSplit) *models.Ex
 		Time: expense.Time[:min(len(expense.Time), len("15:04"))],
 		Type: expense.Type, Category: expense.Category, ReceiptImageURL: expense.ReceiptImageURL,
 		Tax: expense.Tax, CGST: expense.CGST, SGST: expense.SGST, ServiceCharge: expense.ServiceCharge,
-		Payers: []models.VersionShare{}, Splits: []models.VersionShare{}, Items: []models.VersionItem{}, Adjustments: expense.Adjustments,
+		Payers: []models.VersionShare{}, Splits: []models.VersionShare{}, Items: []models.VersionItem{}, Adjustments: expense.Adjustments, RecurringID: expense.RecurringID,
 	}
 	for _, p := range expense.Payers {
 		v.Payers = append(v.Payers, models.VersionShare{UserID: p.UserID, Amount: p.AmountPaid})
@@ -146,25 +146,7 @@ func (s *expenseService) Restore(ctx context.Context, expenseID, userID string) 
 	if events[0].Action != "deleted" || v == nil {
 		return nil, apperrors.InvalidRequest("This bill is not deleted.")
 	}
-	expense := &models.Expense{
-		ID: expenseID, GroupID: events[0].GroupID, Description: v.Description, TotalAmount: v.Amount, Currency: v.Currency,
-		DateISO: v.DateISO, Date: v.Date, Time: v.Time, Type: v.Type, Category: v.Category, ReceiptImageURL: v.ReceiptImageURL,
-		Tax: v.Tax, CGST: v.CGST, SGST: v.SGST, ServiceCharge: v.ServiceCharge, Adjustments: v.Adjustments,
-	}
-	for _, p := range v.Payers {
-		expense.Payers = append(expense.Payers, models.ExpensePayer{UserID: p.UserID, AmountPaid: p.Amount})
-	}
-	splits := []models.ExpenseSplit{}
-	for _, share := range v.Splits {
-		splits = append(splits, models.ExpenseSplit{UserID: share.UserID, Amount: share.Amount, Percentage: share.Percentage, Shares: share.Shares})
-	}
-	for _, item := range v.Items {
-		restored := models.ReceiptItem{Name: item.Name, Price: item.Price}
-		for _, id := range item.People {
-			restored.Assignments = append(restored.Assignments, models.ReceiptItemAssignment{UserID: id})
-		}
-		expense.ReceiptItems = append(expense.ReceiptItems, restored)
-	}
+	expense, splits := v.Expense(expenseID, events[0].GroupID)
 	return s.create(ctx, userID, expense, splits, "restored")
 }
 
