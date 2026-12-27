@@ -10,9 +10,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
+	"google.golang.org/genai"
 )
+
+func fakeGemini(t *testing.T, url string) *Gemini {
+	t.Helper()
+	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{APIKey: "test", Backend: genai.BackendGeminiAPI, HTTPOptions: genai.HTTPOptions{BaseURL: url}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Gemini{client: client}
+}
 
 func TestParseReceiptSendsImageToCurrentModel(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nreceipt")
@@ -21,16 +29,11 @@ func TestParseReceiptSendsImageToCurrentModel(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		path, body = r.URL.Path, string(b)
 		w.Header().Set("Content-Type", "application/json")
-		// Gemini 3 adds thoughtSignature, which this SDK does not know about.
 		io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Dosa\",\"price\":120}],\"total\":126}","thoughtSignature":"c2ln"}]}}]}`)
 	}))
 	defer server.Close()
 
-	client, err := genai.NewClient(context.Background(), option.WithAPIKey("test"), option.WithEndpoint(server.URL))
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := (&receiptService{client: client}).ParseReceipt(context.Background(), bytes.NewReader(png))
+	result, err := NewReceiptService(fakeGemini(t, server.URL)).ParseReceipt(context.Background(), bytes.NewReader(png))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -58,15 +58,13 @@ func main() {
 	friendService := services.NewFriendService(friendRepo, userRepo, groupRepo, expenseRepo, settlementService)
 	commentService := services.NewCommentService(commentRepo, expenseRepo, groupRepo)
 
-	explanationService, err := services.NewExplanationService(cfg.GeminiAPIKey, expenseRepo, groupRepo, userRepo)
+	gemini, err := services.NewGemini(cfg.GeminiAPIKey)
 	if err != nil {
-		logger.Fatal("Failed to create explanation service", zap.Error(err))
+		logger.Fatal("Failed to create Gemini client", zap.Error(err))
 	}
-
-	receiptService, err := services.NewReceiptService(cfg.GeminiAPIKey)
-	if err != nil {
-		logger.Fatal("Failed to create receipt service", zap.Error(err))
-	}
+	explanationService := services.NewExplanationService(gemini, expenseRepo, groupRepo)
+	receiptService := services.NewReceiptService(gemini)
+	teaHandlers := handlers.NewTeaHandlers(services.NewTeaService(expenseRepo, groupRepo, gemini))
 
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 
@@ -126,9 +124,12 @@ func main() {
 		r.Group(func(r chi.Router) {
 			r.Use(httprate.LimitByIP(services.AIRateLimit, 1*time.Minute))
 			r.Post("/scan-receipt", h.ScanReceipt)
+			r.Post("/groups/{groupID}/assign-items", h.AssignItems)
 			r.Post("/expenses/explain", h.ExplainTransaction)
+			r.Post("/groups/{groupID}/roast", teaHandlers.Roast)
 		})
 
+		r.Get("/groups/{groupID}/awards", teaHandlers.GetAwards)
 		h.RegisterRoutes(r)
 		importHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)

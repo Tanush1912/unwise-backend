@@ -20,7 +20,8 @@ type ExpenseRepository interface {
 	GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error)
 	Create(ctx context.Context, expense *models.Expense) error
 	Update(ctx context.Context, expense *models.Expense) error
-	UpdateExplanation(ctx context.Context, id string, explanation string) error
+	GetExplanation(ctx context.Context, id, key string) (string, error)
+	UpdateExplanation(ctx context.Context, id, explanation, key string) error
 	Delete(ctx context.Context, id string) error
 	GetSplits(ctx context.Context, expenseID string) ([]models.ExpenseSplit, error)
 	CreateSplit(ctx context.Context, split *models.ExpenseSplit) error
@@ -195,11 +196,10 @@ func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense)
 }
 
 func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense) error {
-	// A cached explanation quotes the old amounts, so it is cleared.
 	query := `UPDATE expenses SET total_amount = $1, description = $2, 
 	          receipt_image_url = $3, type = $4, category = $5, 
 	          tax = $6, cgst = $7, sgst = $8, service_charge = $9, transaction_timestamp = $10, date_only = $11, time_only = $12, currency = $13,
-	          paid_by_user_id = $14, explanation = NULL, updated_at = NOW()
+	          paid_by_user_id = $14, updated_at = NOW()
 	          WHERE id = $15`
 
 	_, err := r.getQuerier().Exec(ctx, query,
@@ -214,9 +214,19 @@ func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense)
 	return nil
 }
 
-func (r *expenseRepository) UpdateExplanation(ctx context.Context, id string, explanation string) error {
-	query := `UPDATE expenses SET explanation = $1, updated_at = NOW() WHERE id = $2`
-	_, err := r.getQuerier().Exec(ctx, query, explanation, id)
+// GetExplanation returns the saved explanation, or "" if it was based on something else.
+func (r *expenseRepository) GetExplanation(ctx context.Context, id, key string) (string, error) {
+	var explanation string
+	query := `SELECT COALESCE(MAX(explanation), '') FROM expenses WHERE id = $1 AND explanation_key = $2`
+	if err := r.getQuerier().QueryRow(ctx, query, id, key).Scan(&explanation); err != nil {
+		return "", fmt.Errorf("getting explanation: %w", err)
+	}
+	return explanation, nil
+}
+
+func (r *expenseRepository) UpdateExplanation(ctx context.Context, id, explanation, key string) error {
+	query := `UPDATE expenses SET explanation = $1, explanation_key = $2 WHERE id = $3`
+	_, err := r.getQuerier().Exec(ctx, query, explanation, key, id)
 	if err != nil {
 		return fmt.Errorf("updating expense explanation: %w", err)
 	}

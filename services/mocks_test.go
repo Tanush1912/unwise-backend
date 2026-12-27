@@ -31,7 +31,10 @@ func (m *mockExpenseRepo) GetUserTotalBalance(ctx context.Context, userID string
 }
 func (m *mockExpenseRepo) Create(ctx context.Context, expense *models.Expense) error { return nil }
 func (m *mockExpenseRepo) Update(ctx context.Context, expense *models.Expense) error { return nil }
-func (m *mockExpenseRepo) UpdateExplanation(ctx context.Context, id string, explanation string) error {
+func (m *mockExpenseRepo) GetExplanation(ctx context.Context, id, key string) (string, error) {
+	return "", nil
+}
+func (m *mockExpenseRepo) UpdateExplanation(ctx context.Context, id, explanation, key string) error {
 	return nil
 }
 func (m *mockExpenseRepo) Delete(ctx context.Context, id string) error { return nil }

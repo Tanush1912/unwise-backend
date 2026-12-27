@@ -40,7 +40,14 @@ type personBalance struct {
 type balanceHeap []personBalance
 
 func (h balanceHeap) Len() int           { return len(h) }
-func (h balanceHeap) Less(i, j int) bool { return h[i].balance > h[j].balance }
+
+// Ties are broken by ID, so the same balances always give the same payments.
+func (h balanceHeap) Less(i, j int) bool {
+	if h[i].balance != h[j].balance {
+		return h[i].balance > h[j].balance
+	}
+	return h[i].userID < h[j].userID
+}
 func (h balanceHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *balanceHeap) Push(x interface{}) {
 	*h = append(*h, x.(personBalance))
@@ -75,14 +82,14 @@ func (s *settlementService) CalculateSettlements(ctx context.Context, groupID, u
 	var allSettlements []models.Settlement
 
 	for _, currency := range slices.Sorted(maps.Keys(currencyBalances)) {
-		settlements := s.calculateSettlementsForCurrency(currencyBalances[currency], currency)
+		settlements := calculateSettlementsForCurrency(currencyBalances[currency], currency)
 		allSettlements = append(allSettlements, settlements...)
 	}
 
 	return allSettlements, nil
 }
 
-func (s *settlementService) calculateSettlementsForCurrency(balances map[string]float64, currency string) []models.Settlement {
+func calculateSettlementsForCurrency(balances map[string]float64, currency string) []models.Settlement {
 	creditorHeap := &balanceHeap{}
 	debtorHeap := &balanceHeap{}
 

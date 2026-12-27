@@ -273,8 +273,20 @@ type FriendWithBalance struct {
 type DebtExplanation struct {
 	TransactionID string `json:"transaction_id"`
 	Explanation   string `json:"explanation"`
+	// Who pays whom in this currency, just before and just after the entry.
+	Before []DebtEdge `json:"before"`
+	After  []DebtEdge `json:"after"`
 }
 
 type ExplanationRequest struct {
 	TransactionID string `json:"transaction_id"`
+}
+
+// Award is a fun fact about a group, computed from its expenses.
+type Award struct {
+	Key     string   `json:"key"`
+	Title   string   `json:"title"`
+	Stat    string   `json:"stat"`
+	UserIDs []string `json:"user_ids"`
+	Date    string   `json:"date,omitempty"`
 }
