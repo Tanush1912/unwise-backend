@@ -117,7 +117,7 @@ func (s *explanationService) ExplainTransaction(ctx context.Context, transaction
 
 	prompt := s.buildPrompt(expense, targetPayers, targetSplits, beforeDebts, afterDebts, userMap)
 
-	model := s.client.GenerativeModel("gemini-2.0-flash")
+	model := s.client.GenerativeModel(GeminiModel)
 	resp, err := model.GenerateContent(ctx, genai.Text(prompt))
 	if err != nil {
 		return nil, apperrors.AIServiceError(err)

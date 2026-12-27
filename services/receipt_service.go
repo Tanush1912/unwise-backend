@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"strings"
 
 	"unwise-backend/models"
 
@@ -32,7 +34,7 @@ func NewReceiptService(apiKey string) (ReceiptService, error) {
 }
 
 func (s *receiptService) ParseReceipt(ctx context.Context, imageData io.Reader) (*models.ReceiptParseResult, error) {
-	model := s.client.GenerativeModel("gemini-2.0-flash")
+	model := s.client.GenerativeModel(GeminiModel)
 
 	systemPrompt := `Extract all items and the financial summary from this receipt.
 
@@ -68,7 +70,12 @@ Rules:
 		return nil, fmt.Errorf("reading image data: %w", err)
 	}
 
-	imagePart := genai.ImageData("image/jpeg", imageBytes)
+	mimeType := http.DetectContentType(imageBytes)
+	if !strings.HasPrefix(mimeType, "image/") {
+		// Go cannot detect HEIC, and Gemini rejects application/octet-stream.
+		mimeType = "image/jpeg"
+	}
+	imagePart := genai.Blob{MIMEType: mimeType, Data: imageBytes}
 
 	resp, err := model.GenerateContent(ctx, prompt, imagePart)
 	if err != nil {
