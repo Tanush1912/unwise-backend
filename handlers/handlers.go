@@ -73,7 +73,7 @@ func (h *Handlers) RegisterRoutes(r chi.Router, addDue func(http.Handler) http.H
 	r.With(addDue).Get("/dashboard", h.GetDashboard)
 
 	r.Route("/friends", func(r chi.Router) {
-		r.Get("/", h.GetFriends)
+		r.With(addDue).Get("/", h.GetFriends)
 		r.Get("/search", h.SearchPotentialFriends)
 		r.Post("/", h.AddFriend)
 		r.Delete("/{friendID}", h.RemoveFriend)

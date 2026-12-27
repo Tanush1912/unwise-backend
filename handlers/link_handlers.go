@@ -22,8 +22,8 @@ func NewLinkHandlers(linkService *services.LinkService) *LinkHandlers {
 }
 
 // RegisterPublicRoutes must stay outside the authenticated routes: the code is the key.
-func (h *LinkHandlers) RegisterPublicRoutes(r chi.Router) {
-	r.Get("/groups/{code}", h.getSharedGroup)
+func (h *LinkHandlers) RegisterPublicRoutes(r chi.Router, addDue func(http.Handler) http.Handler) {
+	r.With(addDue).Get("/groups/{code}", h.getSharedGroup)
 	r.Post("/groups/{code}/suggestions", h.suggest)
 	r.Get("/friends/{code}", h.getSharedProfile)
 }

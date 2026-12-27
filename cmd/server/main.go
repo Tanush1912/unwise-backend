@@ -79,7 +79,7 @@ func main() {
 
 	memoryHandlers := handlers.NewMemoryHandlers(services.NewMemoryService(repository.NewMemoryRepository(db), expenseRepo, groupRepo, storageService, cfg.SupabaseMemoriesBucket))
 
-	recurringHandlers := handlers.NewRecurringHandlers(services.NewRecurringService(repository.NewRecurringRepository(db), expenseRepo, groupRepo, db))
+	recurringHandlers := handlers.NewRecurringHandlers(services.NewRecurringService(repository.NewRecurringRepository(db), expenseRepo, groupRepo, db), linkService.GroupByCode)
 
 	authMiddleware := authmiddleware.NewAuthMiddleware(cfg.SupabaseJWTSecret, cfg.SupabaseURL)
 
@@ -135,7 +135,7 @@ func main() {
 	r.Route("/api/public", func(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(httprate.LimitByIP(services.PublicRateLimit, 1*time.Minute))
-			linkHandlers.RegisterPublicRoutes(r)
+			linkHandlers.RegisterPublicRoutes(r, recurringHandlers.AddDue)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(httprate.LimitByIP(services.TabRateLimit, 1*time.Minute))

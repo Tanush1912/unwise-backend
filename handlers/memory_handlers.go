@@ -43,8 +43,9 @@ func (h *MemoryHandlers) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Place string `json:"place"`
-		Note  string `json:"note"`
+		// What is missing stays as it is.
+		Place *string `json:"place"`
+		Note  *string `json:"note"`
 	}
 	if err := decodeOptional(r, &req); err != nil {
 		handleError(w, err)

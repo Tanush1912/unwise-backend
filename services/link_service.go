@@ -60,6 +60,11 @@ func (s *LinkService) FriendCode(ctx context.Context, userID string, reset bool)
 	return code, nil
 }
 
+// GroupByCode is for code that acts on a group before its page is shown.
+func (s *LinkService) GroupByCode(ctx context.Context, code string) (string, error) {
+	return s.groupByCode(ctx, code)
+}
+
 func (s *LinkService) groupByCode(ctx context.Context, code string) (string, error) {
 	groupID, err := s.linkRepo.GroupByCode(ctx, code)
 	if err != nil {

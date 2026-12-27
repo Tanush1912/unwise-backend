@@ -55,12 +55,16 @@ func (r *MemoryRepository) ByGroup(ctx context.Context, groupID string) (map[str
 	return memories, nil
 }
 
-// Save uses the spelling of a place that the group already has.
-func (r *MemoryRepository) Save(ctx context.Context, groupID, expenseID, place, note string) error {
+// Save changes only what is given. It uses the spelling of a place that the group already has.
+func (r *MemoryRepository) Save(ctx context.Context, groupID, expenseID string, place, note *string) error {
 	_, err := r.db.Pool.Exec(ctx, `
+		WITH known AS (SELECT place FROM memories WHERE group_id = $2::varchar AND LOWER(place) = LOWER($3::text) AND expense_id <> $1::varchar LIMIT 1),
+		new AS (SELECT COALESCE((SELECT place FROM known), $3::text) AS place)
 		INSERT INTO memories (expense_id, group_id, place, note)
-		VALUES ($1::varchar, $2::varchar, COALESCE((SELECT place FROM memories WHERE group_id = $2::varchar AND LOWER(place) = LOWER($3::text) AND expense_id <> $1::varchar LIMIT 1), $3::text), $4)
-		ON CONFLICT (expense_id) DO UPDATE SET place = EXCLUDED.place, note = EXCLUDED.note`, expenseID, groupID, place, note)
+		SELECT $1::varchar, $2::varchar, COALESCE(new.place, ''), COALESCE($4::text, '') FROM new
+		ON CONFLICT (expense_id) DO UPDATE SET
+			place = CASE WHEN $3::text IS NULL THEN memories.place ELSE EXCLUDED.place END,
+			note = COALESCE($4::text, memories.note)`, expenseID, groupID, place, note)
 	if err != nil {
 		return fmt.Errorf("saving memory: %w", err)
 	}
@@ -68,15 +72,23 @@ func (r *MemoryRepository) Save(ctx context.Context, groupID, expenseID, place, 
 }
 
 // AddPhoto reports false when the bill or the group has enough of them.
-func (r *MemoryRepository) AddPhoto(ctx context.Context, groupID, expenseID string, photo models.MemoryPhoto, perBill, perGroup int) (bool, error) {
-	tag, err := r.db.Pool.Exec(ctx, `
-		INSERT INTO memory_photos (id, expense_id, group_id, user_id) SELECT $1, $2::varchar, $3::varchar, $4
-		WHERE (SELECT COUNT(*) FROM memory_photos WHERE expense_id = $2::varchar) < $5
-		  AND (SELECT COUNT(*) FROM memory_photos WHERE group_id = $3::varchar) < $6`, photo.ID, expenseID, groupID, photo.UserID, perBill, perGroup)
-	if err != nil {
-		return false, fmt.Errorf("adding photo: %w", err)
-	}
-	return tag.RowsAffected() == 1, nil
+func (r *MemoryRepository) AddPhoto(ctx context.Context, groupID, expenseID string, photo models.MemoryPhoto, perBill, perGroup int) (isAdded bool, err error) {
+	err = r.db.WithTx(ctx, func(q database.Querier) error {
+		// One at a time, or photos that arrive together would all still see room.
+		if _, err := q.Exec(ctx, `SELECT 1 FROM groups WHERE id = $1 FOR UPDATE`, groupID); err != nil {
+			return fmt.Errorf("locking group: %w", err)
+		}
+		tag, err := q.Exec(ctx, `
+			INSERT INTO memory_photos (id, expense_id, group_id, user_id) SELECT $1, $2::varchar, $3::varchar, $4
+			WHERE (SELECT COUNT(*) FROM memory_photos WHERE expense_id = $2::varchar) < $5
+			  AND (SELECT COUNT(*) FROM memory_photos WHERE group_id = $3::varchar) < $6`, photo.ID, expenseID, groupID, photo.UserID, perBill, perGroup)
+		if err != nil {
+			return fmt.Errorf("adding photo: %w", err)
+		}
+		isAdded = tag.RowsAffected() == 1
+		return nil
+	})
+	return isAdded, err
 }
 
 // DeletePhoto reports false when the bill has no such photo.
