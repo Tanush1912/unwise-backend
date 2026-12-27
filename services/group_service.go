@@ -341,11 +341,16 @@ func (s *groupService) RemoveMember(ctx context.Context, groupID, userID, member
 		}
 	}
 
-	if err := s.groupRepo.RemoveMember(ctx, groupID, memberToRemoveID); err != nil {
-		return apperrors.DatabaseError("removing member", err)
-	}
-
-	return nil
+	return s.db.WithTx(ctx, func(q database.Querier) error {
+		groupRepo := s.groupRepo.WithTx(q)
+		if err := groupRepo.Lock(ctx, groupID); err != nil {
+			return apperrors.DatabaseError("locking group", err)
+		}
+		if err := groupRepo.RemoveMember(ctx, groupID, memberToRemoveID, userID != memberToRemoveID); err != nil {
+			return apperrors.DatabaseError("removing member", err)
+		}
+		return nil
+	})
 }
 
 func (s *groupService) GetTransactions(ctx context.Context, groupID, userID string) ([]models.Transaction, error) {
@@ -590,10 +595,22 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
-		if mustBeOwed {
-			if err := s.groupRepo.WithTx(q).Lock(ctx, groupID); err != nil {
-				return apperrors.DatabaseError("locking group", err)
+		groupRepo := s.groupRepo.WithTx(q)
+		if err := groupRepo.Lock(ctx, groupID); err != nil {
+			return apperrors.DatabaseError("locking group", err)
+		}
+		if !mustBeOwed {
+			// Someone can have joined as one of these people since the check above.
+			for _, payment := range payments {
+				for _, id := range []string{payment.FromUserID, payment.ToUserID} {
+					if isHere, err := groupRepo.IsMember(ctx, groupID, id); err != nil {
+						return apperrors.DatabaseError("checking member", err)
+					} else if !isHere {
+						return apperrors.NotGroupMember()
+					}
+				}
 			}
+		} else {
 			balances, err := txRepo.GetGroupMemberBalances(ctx, groupID)
 			if err != nil {
 				return apperrors.DatabaseError("getting group member balances", err)

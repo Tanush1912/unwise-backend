@@ -135,13 +135,13 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
 		return nil, err
 	}
-	if err := s.checkParticipants(ctx, expense, splits, nil); err != nil {
-		return nil, err
-	}
 	roundToCents(expense, splits)
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
+		if err := s.lockAndCheckParticipants(ctx, q, expense, splits, nil); err != nil {
+			return err
+		}
 		// Together with the expense, so a tab can never stay open after it has been paid.
 		taps, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
 		if err != nil {
@@ -263,13 +263,13 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
 		return nil, err
 	}
-	if err := s.checkParticipants(ctx, expense, splits, existingExpense); err != nil {
-		return nil, err
-	}
 	roundToCents(expense, splits)
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
+		if err := s.lockAndCheckParticipants(ctx, q, expense, splits, existingExpense); err != nil {
+			return err
+		}
 
 		if updated, err := txRepo.Update(ctx, expense); err != nil {
 			return apperrors.DatabaseError("updating expense", err)
@@ -386,10 +386,19 @@ func (s *expenseService) Delete(ctx context.Context, expenseID, userID string) e
 	return nil
 }
 
+// lockAndCheckParticipants also keeps people from joining or leaving until the expense is saved.
+func (s *expenseService) lockAndCheckParticipants(ctx context.Context, q database.Querier, expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
+	groupRepo := s.groupRepo.WithTx(q)
+	if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
+		return apperrors.DatabaseError("locking group", err)
+	}
+	return checkParticipants(ctx, groupRepo, expense, splits, existing)
+}
+
 // checkParticipants stops money from being recorded against people outside the group.
 // People who left can stay on an expense they were already part of.
-func (s *expenseService) checkParticipants(ctx context.Context, expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
-	members, err := s.groupRepo.GetMembers(ctx, expense.GroupID)
+func checkParticipants(ctx context.Context, groupRepo repository.GroupRepository, expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
+	members, err := groupRepo.GetMembers(ctx, expense.GroupID)
 	if err != nil {
 		return apperrors.DatabaseError("getting group members", err)
 	}

@@ -141,9 +141,9 @@ func main() {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(authMiddleware.Authenticate)
-		r.Use(httprate.LimitByIP(services.GeneralRateLimit, 1*time.Minute))
+		r.Use(limitByUser(services.GeneralRateLimit))
 		r.Group(func(r chi.Router) {
-			r.Use(httprate.LimitByIP(services.AIRateLimit, 1*time.Minute))
+			r.Use(limitByUser(services.AIRateLimit))
 			r.Post("/scan-receipt", h.ScanReceipt)
 			r.Post("/groups/{groupID}/assign-items", h.AssignItems)
 			r.Post("/expenses/explain", h.ExplainTransaction)
@@ -189,4 +189,12 @@ func main() {
 	}
 
 	logger.Info("Server exited")
+}
+
+// limitByUser does not count addresses: everyone at a table shares one.
+func limitByUser(perMinute int) func(http.Handler) http.Handler {
+	return httprate.Limit(perMinute, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+		userID, _ := authmiddleware.GetUserID(r.Context())
+		return userID, nil
+	}))
 }

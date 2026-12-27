@@ -117,18 +117,31 @@ func (r *TabRepository) AddTile(ctx context.Context, tabID string, tile models.T
 // Tap adds one of the tile for each person. The IDs are made from the given one, so repeating a
 // request changes nothing. It reports false when the tab is full or closed, or the tile is not on it.
 // The lock waits for an expense that is closing the tab, so no tap can slip in unseen.
-func (r *TabRepository) Tap(ctx context.Context, tabID, id, tileID string, userIDs []string, most int) (bool, error) {
-	tag, err := r.db.Pool.Exec(ctx, `
-		WITH open_tab AS (SELECT 1 FROM tabs WHERE id = $2::varchar AND closed_at IS NULL FOR SHARE)
-		INSERT INTO tab_taps (id, tab_id, tile_id, user_id)
-		SELECT $1::varchar || ':' || u, $2::varchar, $3::varchar, u FROM unnest($4::varchar[]) u, open_tab
-		WHERE EXISTS (SELECT 1 FROM tab_tiles WHERE id = $3::varchar AND tab_id = $2::varchar)
-		  AND (SELECT COUNT(*) FROM tab_taps WHERE tab_id = $2::varchar) < $5
-		ON CONFLICT (id) DO UPDATE SET user_id = tab_taps.user_id`, id, tabID, tileID, userIDs, most)
-	if err != nil {
-		return false, fmt.Errorf("adding taps: %w", err)
-	}
-	return tag.RowsAffected() > 0, nil
+func (r *TabRepository) Tap(ctx context.Context, tabID, id, tileID string, userIDs []string, most int) (isAdded bool, err error) {
+	err = r.db.WithTx(ctx, func(q database.Querier) error {
+		tag, err := q.Exec(ctx, `SELECT 1 FROM tabs WHERE id = $1 AND closed_at IS NULL FOR SHARE`, tabID)
+		if err != nil {
+			return fmt.Errorf("locking tab: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		// Looks at the members again, because a guest's place can have been taken in the meantime.
+		tag, err = q.Exec(ctx, `
+			INSERT INTO tab_taps (id, tab_id, tile_id, user_id)
+			SELECT $1::varchar || ':' || m.user_id, b.id, $3::varchar, m.user_id
+			FROM tabs b JOIN group_members m ON m.group_id = b.group_id AND m.user_id = ANY($4::varchar[])
+			WHERE b.id = $2::varchar
+			  AND EXISTS (SELECT 1 FROM tab_tiles WHERE id = $3::varchar AND tab_id = $2::varchar)
+			  AND (SELECT COUNT(*) FROM tab_taps WHERE tab_id = $2::varchar) < $5
+			ON CONFLICT (id) DO UPDATE SET user_id = tab_taps.user_id`, id, tabID, tileID, userIDs, most)
+		if err != nil {
+			return fmt.Errorf("adding taps: %w", err)
+		}
+		isAdded = tag.RowsAffected() > 0
+		return nil
+	})
+	return isAdded, err
 }
 
 // Untap takes back the last one of the tile for each person. Repeating a request changes nothing.

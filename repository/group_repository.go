@@ -27,7 +27,7 @@ type GroupRepository interface {
 	Lock(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	AddMember(ctx context.Context, groupID, userID string) error
-	RemoveMember(ctx context.Context, groupID, userID string) error
+	RemoveMember(ctx context.Context, groupID, userID string, wasThrownOut bool) error
 	GetMembers(ctx context.Context, groupID string) ([]models.User, error)
 	IsMember(ctx context.Context, groupID, userID string) (bool, error)
 	GetCommonGroups(ctx context.Context, userID1, userID2 string) ([]models.Group, error)
@@ -198,7 +198,8 @@ func (r *groupRepository) UpdateDefaultCurrency(ctx context.Context, groupID str
 	return nil
 }
 
-// Lock holds back other settlements and new expenses in the group until the transaction ends.
+// Lock holds back other settlements, new expenses and changes of members in the group until the
+// transaction ends.
 func (r *groupRepository) Lock(ctx context.Context, id string) error {
 	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM groups WHERE id = $1 FOR UPDATE`, id); err != nil {
 		return fmt.Errorf("locking group: %w", err)
@@ -228,12 +229,20 @@ func (r *groupRepository) AddMember(ctx context.Context, groupID, userID string)
 	return nil
 }
 
-func (r *groupRepository) RemoveMember(ctx context.Context, groupID, userID string) error {
-	query := `DELETE FROM group_members WHERE group_id = $1 AND user_id = $2`
-
-	_, err := r.getQuerier().Exec(ctx, query, groupID, userID)
-	if err != nil {
-		return fmt.Errorf("removing member from group: %w", err)
+// RemoveMember also takes back what the person had on the open tab. Someone who was thrown out
+// knows the group's link, so it stops working. Must run in a transaction.
+func (r *groupRepository) RemoveMember(ctx context.Context, groupID, userID string, wasThrownOut bool) error {
+	queries := []string{
+		`DELETE FROM tab_taps WHERE user_id = $2 AND tab_id IN (SELECT id FROM tabs WHERE group_id = $1 AND closed_at IS NULL)`,
+		`DELETE FROM group_members WHERE group_id = $1 AND user_id = $2`,
+	}
+	if wasThrownOut {
+		queries = append(queries, `UPDATE groups SET link_code = NULL WHERE id = $1 AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND NOT is_placeholder)`)
+	}
+	for _, query := range queries {
+		if _, err := r.getQuerier().Exec(ctx, query, groupID, userID); err != nil {
+			return fmt.Errorf("removing member from group: %w", err)
+		}
 	}
 	return nil
 }

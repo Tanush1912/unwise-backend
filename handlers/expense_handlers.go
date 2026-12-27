@@ -143,8 +143,8 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 			handleError(w, apperrors.MissingRequiredField("Description"))
 			return
 		}
-		if len(desc) < services.MinDescriptionLength || len(desc) > services.MaxDescriptionLength {
-			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Description must be between %d and %d characters.", services.MinDescriptionLength, services.MaxDescriptionLength)))
+		if utf8.RuneCountInString(desc) > services.MaxDescriptionLength {
+			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Keep the description under %d characters.", services.MaxDescriptionLength+1)))
 			return
 		}
 	}
@@ -248,8 +248,8 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 			handleError(w, apperrors.MissingRequiredField("Description"))
 			return
 		}
-		if len(desc) < services.MinDescriptionLength || len(desc) > services.MaxDescriptionLength {
-			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Description must be between %d and %d characters.", services.MinDescriptionLength, services.MaxDescriptionLength)))
+		if utf8.RuneCountInString(desc) > services.MaxDescriptionLength {
+			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Keep the description under %d characters.", services.MaxDescriptionLength+1)))
 			return
 		}
 	}

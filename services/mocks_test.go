@@ -146,7 +146,7 @@ func (m *mockGroupRepo) Delete(ctx context.Context, id string) error            
 func (m *mockGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {
 	return nil
 }
-func (m *mockGroupRepo) RemoveMember(ctx context.Context, groupID, userID string) error {
+func (m *mockGroupRepo) RemoveMember(ctx context.Context, groupID, userID string, wasThrownOut bool) error {
 	return nil
 }
 func (m *mockGroupRepo) GetMembers(ctx context.Context, groupID string) ([]models.User, error) {

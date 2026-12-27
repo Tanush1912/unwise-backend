@@ -235,7 +235,7 @@ func (s *TabService) Match(ctx context.Context, groupID string, lines []models.R
 	}
 	var bill, tileList strings.Builder
 	for i, line := range lines {
-		fmt.Fprintf(&bill, "%d: %q, %g\n", i, line.Name, line.Price)
+		fmt.Fprintf(&bill, "%d: %.100q, %g\n", i, line.Name, line.Price)
 	}
 	tiles := []models.TabTile{}
 	for _, tile := range tab.Tiles {

@@ -203,6 +203,16 @@ func (r *userRepository) GetUnclaimedPlaceholders(ctx context.Context, userID st
 // requester has to be in that group too. It reports false if that is not the case, or if the
 // placeholder was already claimed. Must run in a transaction.
 func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, targetID, requesterID string) (bool, error) {
+	// Bills and taps that are being saved right now have to land before the placeholder is moved,
+	// or they would stay behind on someone who is no longer in the group.
+	for _, query := range []string{
+		`SELECT 1 FROM groups WHERE id IN (SELECT group_id FROM group_members WHERE user_id = $1) ORDER BY id FOR UPDATE`,
+		`SELECT 1 FROM tabs WHERE closed_at IS NULL AND group_id IN (SELECT group_id FROM group_members WHERE user_id = $1) ORDER BY id FOR UPDATE`,
+	} {
+		if _, err := r.getQuerier().Exec(ctx, query, placeholderID); err != nil {
+			return false, fmt.Errorf("locking placeholder's groups: %w", err)
+		}
+	}
 	tag, err := r.getQuerier().Exec(ctx, `
 		UPDATE users SET claimed_by = $2::varchar, claimed_at = NOW(), updated_at = NOW()
 		WHERE id = $1::varchar AND is_placeholder AND claimed_by IS NULL AND EXISTS (
