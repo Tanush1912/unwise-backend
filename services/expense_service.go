@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"unwise-backend/database"
 	apperrors "unwise-backend/errors"
@@ -142,6 +143,9 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
 		return nil, err
 	}
+	if err := checkAdjustments(expense); err != nil {
+		return nil, err
+	}
 	roundToCents(expense, splits)
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
@@ -184,6 +188,7 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 
 		for i := range expense.ReceiptItems {
 			expense.ReceiptItems[i].ID = uuid.New().String()
+			expense.ReceiptItems[i].Position = i
 			expense.ReceiptItems[i].ExpenseID = expense.ID
 			if err := txRepo.CreateReceiptItem(ctx, &expense.ReceiptItems[i]); err != nil {
 				return apperrors.DatabaseError("creating receipt item", err)
@@ -253,7 +258,7 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 	}
 
 	if len(expense.ReceiptItems) == 0 && expense.Type == models.ExpenseTypeItemized {
-		expense.ReceiptItems = existingExpense.ReceiptItems
+		expense.ReceiptItems, expense.Adjustments = existingExpense.ReceiptItems, existingExpense.Adjustments
 	}
 
 	if len(expense.Payers) == 0 {
@@ -273,6 +278,9 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 	}
 
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
+		return nil, err
+	}
+	if err := checkAdjustments(expense); err != nil {
 		return nil, err
 	}
 	roundToCents(expense, splits)
@@ -332,6 +340,7 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 
 		for i := range expense.ReceiptItems {
 			expense.ReceiptItems[i].ID = uuid.New().String()
+			expense.ReceiptItems[i].Position = i
 			expense.ReceiptItems[i].ExpenseID = expenseID
 			if err := txRepo.CreateReceiptItem(ctx, &expense.ReceiptItems[i]); err != nil {
 				return apperrors.DatabaseError("creating receipt item", err)
@@ -409,6 +418,24 @@ func (s *expenseService) Delete(ctx context.Context, expenseID, userID string) e
 	}
 
 	zap.L().Info("Expense deleted successfully", zap.String("expense_id", expenseID))
+	return nil
+}
+
+const maxAdjustments = 50
+
+func checkAdjustments(expense *models.Expense) error {
+	if len(expense.Adjustments) > maxAdjustments {
+		return apperrors.InvalidRequest("This bill has too many discounts and taxes.")
+	}
+	for _, a := range expense.Adjustments {
+		isKnown := a.Kind == "discount" || a.Kind == "charge" || a.Kind == "tax"
+		// Written so that it also refuses NaN.
+		isValid := a.Amount >= 0 && a.Amount <= 1e12 && (a.Percent == nil || *a.Percent >= 0 && *a.Percent <= 1000)
+		isOnBill := !slices.ContainsFunc(a.Items, func(i int) bool { return i < 0 || i >= len(expense.ReceiptItems) })
+		if !isKnown || !isValid || !isOnBill || utf8.RuneCountInString(a.Name) > MaxDescriptionLength {
+			return apperrors.InvalidRequest("One of the discounts or taxes is not valid.")
+		}
+	}
 	return nil
 }
 

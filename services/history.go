@@ -25,7 +25,7 @@ func versionOf(expense *models.Expense, splits []models.ExpenseSplit) *models.Ex
 		Time: expense.Time[:min(len(expense.Time), len("15:04"))],
 		Type: expense.Type, Category: expense.Category, ReceiptImageURL: expense.ReceiptImageURL,
 		Tax: expense.Tax, CGST: expense.CGST, SGST: expense.SGST, ServiceCharge: expense.ServiceCharge,
-		Payers: []models.VersionShare{}, Splits: []models.VersionShare{}, Items: []models.VersionItem{},
+		Payers: []models.VersionShare{}, Splits: []models.VersionShare{}, Items: []models.VersionItem{}, Adjustments: expense.Adjustments,
 	}
 	for _, p := range expense.Payers {
 		v.Payers = append(v.Payers, models.VersionShare{UserID: p.UserID, Amount: p.AmountPaid})
@@ -149,7 +149,7 @@ func (s *expenseService) Restore(ctx context.Context, expenseID, userID string) 
 	expense := &models.Expense{
 		ID: expenseID, GroupID: events[0].GroupID, Description: v.Description, TotalAmount: v.Amount, Currency: v.Currency,
 		DateISO: v.DateISO, Date: v.Date, Time: v.Time, Type: v.Type, Category: v.Category, ReceiptImageURL: v.ReceiptImageURL,
-		Tax: v.Tax, CGST: v.CGST, SGST: v.SGST, ServiceCharge: v.ServiceCharge,
+		Tax: v.Tax, CGST: v.CGST, SGST: v.SGST, ServiceCharge: v.ServiceCharge, Adjustments: v.Adjustments,
 	}
 	for _, p := range v.Payers {
 		expense.Payers = append(expense.Payers, models.ExpensePayer{UserID: p.UserID, AmountPaid: p.Amount})

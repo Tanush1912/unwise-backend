@@ -36,6 +36,7 @@ type CreateExpenseRequest struct {
 	PaidByUserID    *string                    `json:"paid_by_user_id,omitempty"`
 	Splits          []models.ExpenseSplit      `json:"splits"`
 	ReceiptItems    []ReceiptItemRequest       `json:"receipt_items,omitempty"`
+	Adjustments     []models.Adjustment        `json:"adjustments,omitempty"`
 	Date            *time.Time                 `json:"date,omitempty"`
 	// Leave it out to save the expense even if the live tab has changed.
 	TabTaps *int `json:"tab_taps,omitempty"`
@@ -64,6 +65,7 @@ type UpdateExpenseRequest struct {
 	PaidByUserID    *string                    `json:"paid_by_user_id,omitempty"`
 	Splits          []models.ExpenseSplit      `json:"splits"`
 	ReceiptItems    []ReceiptItemRequest       `json:"receipt_items,omitempty"`
+	Adjustments     []models.Adjustment        `json:"adjustments,omitempty"`
 	Date            *time.Time                 `json:"date,omitempty"`
 }
 
@@ -168,6 +170,7 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		CGST:            req.CGST,
 		SGST:            req.SGST,
 		ServiceCharge:   req.ServiceCharge,
+		Adjustments:     req.Adjustments,
 		Payers:          req.Payers,
 		PaidByUserID:    req.PaidByUserID,
 		TabTaps:         req.TabTaps,
@@ -272,6 +275,7 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		CGST:            req.CGST,
 		SGST:            req.SGST,
 		ServiceCharge:   req.ServiceCharge,
+		Adjustments:     req.Adjustments,
 		Payers:          req.Payers,
 		PaidByUserID:    req.PaidByUserID,
 	}

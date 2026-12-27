@@ -121,6 +121,7 @@ type Expense struct {
 	Splits          []ExpenseSplit      `json:"splits,omitempty"`
 	Payers          []ExpensePayer      `json:"payers,omitempty"`
 	ReceiptItems    []ReceiptItem       `json:"receipt_items,omitempty"`
+	Adjustments     []Adjustment        `json:"adjustments,omitempty"`
 	// TabTaps is how many things were on the live tab that this expense was made from.
 	TabTaps *int `json:"-"`
 }
@@ -139,6 +140,7 @@ type ExpenseVersion struct {
 	Payers          []VersionShare      `json:"payers"`
 	Splits          []VersionShare      `json:"splits"`
 	Items           []VersionItem       `json:"items"`
+	Adjustments     []Adjustment        `json:"adjustments"`
 	Tax             float64             `json:"tax"`
 	CGST            float64             `json:"cgst"`
 	SGST            float64             `json:"sgst"`
@@ -180,6 +182,19 @@ type ExpenseHistory struct {
 	Names     map[string]string `json:"names"`
 }
 
+// Adjustment is a discount, charge or tax on a bill.
+type Adjustment struct {
+	// Kind is "discount", "charge" or "tax".
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// Amount is never negative. A discount lowers the bill.
+	Amount float64 `json:"amount"`
+	// Percent is set when a person entered one, and then decides the amount.
+	Percent *float64 `json:"percent,omitempty"`
+	// Items are positions on the bill. Nil means all of them.
+	Items []int `json:"items"`
+}
+
 type ExpensePayer struct {
 	ID         string    `json:"id" db:"id"`
 	ExpenseID  string    `json:"expense_id" db:"expense_id"`
@@ -218,6 +233,7 @@ type ReceiptItem struct {
 	ExpenseID   string                  `json:"expense_id" db:"expense_id"`
 	Name        string                  `json:"name" db:"name"`
 	Price       float64                 `json:"price" db:"price"`
+	Position    int                     `json:"-" db:"position"`
 	CreatedAt   time.Time               `json:"created_at" db:"created_at"`
 	Assignments []ReceiptItemAssignment `json:"assignments,omitempty"`
 }
@@ -262,15 +278,15 @@ type Settlement struct {
 }
 
 type ReceiptParseResult struct {
-	Items            []ReceiptItemData `json:"items"`
-	Subtotal         float64           `json:"subtotal"`
-	Tax              float64           `json:"tax"`
-	CGST             float64           `json:"cgst"`
-	SGST             float64           `json:"sgst"`
-	ServiceCharge    float64           `json:"service_charge"`
-	Total            float64           `json:"total"`
-	PricesIncludeTax bool              `json:"prices_include_tax"`
-	Currency         string            `json:"currency"`
+	Items         []ReceiptItemData `json:"items"`
+	Adjustments   []Adjustment      `json:"adjustments"`
+	Subtotal      float64           `json:"subtotal"`
+	Tax           float64           `json:"tax"`
+	CGST          float64           `json:"cgst"`
+	SGST          float64           `json:"sgst"`
+	ServiceCharge float64           `json:"service_charge"`
+	Total         float64           `json:"total"`
+	Currency      string            `json:"currency"`
 }
 
 type ReceiptItemData struct {

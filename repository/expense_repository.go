@@ -76,14 +76,14 @@ func (r *expenseRepository) getQuerier() database.Querier {
 func (r *expenseRepository) GetByID(ctx context.Context, id string) (*models.Expense, error) {
 	var expense models.Expense
 	query := `SELECT id, group_id, paid_by_user_id, total_amount, currency, description, 
-	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, explanation, created_at, updated_at, 
+	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, adjustments, explanation, created_at, updated_at, 
 	          transaction_timestamp, date_only::TEXT, time_only::TEXT
 	          FROM expenses WHERE id = $1`
 
 	err := r.getQuerier().QueryRow(ctx, query, id).Scan(
 		&expense.ID, &expense.GroupID, &expense.PaidByUserID, &expense.TotalAmount, &expense.Currency,
 		&expense.Description, &expense.ReceiptImageURL, &expense.Type, &expense.Category,
-		&expense.Tax, &expense.CGST, &expense.SGST, &expense.ServiceCharge, &expense.Explanation,
+		&expense.Tax, &expense.CGST, &expense.SGST, &expense.ServiceCharge, &expense.Adjustments, &expense.Explanation,
 		&expense.CreatedAt, &expense.UpdatedAt, &expense.DateISO, &expense.Date, &expense.Time,
 	)
 	if err != nil {
@@ -220,13 +220,13 @@ func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense)
 	}
 
 	query := `INSERT INTO expenses (id, group_id, paid_by_user_id, total_amount, currency, description,
-	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, created_at, updated_at, transaction_timestamp, date_only, time_only)
-	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW(), $14, $15, $16)`
+	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, created_at, updated_at, transaction_timestamp, date_only, time_only, adjustments)
+	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW(), $14, $15, $16, $17)`
 
 	_, err := r.getQuerier().Exec(ctx, query,
 		expense.ID, expense.GroupID, expense.PaidByUserID, expense.TotalAmount, expense.Currency,
 		expense.Description, expense.ReceiptImageURL, expense.Type, category,
-		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time,
+		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time, expense.Adjustments,
 	)
 	if err != nil {
 		return fmt.Errorf("creating expense: %w", err)
@@ -239,14 +239,14 @@ func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense)
 	query := `UPDATE expenses SET total_amount = $1, description = $2, 
 	          receipt_image_url = $3, type = $4, category = $5, 
 	          tax = $6, cgst = $7, sgst = $8, service_charge = $9, transaction_timestamp = $10, date_only = $11, time_only = $12, currency = $13,
-	          paid_by_user_id = $14, updated_at = NOW()
+	          paid_by_user_id = $14, adjustments = $17, updated_at = NOW()
 	          WHERE id = $15 AND updated_at = $16`
 
 	tag, err := r.getQuerier().Exec(ctx, query,
 		expense.TotalAmount, expense.Description, expense.ReceiptImageURL,
 		expense.Type, expense.Category,
 		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time,
-		expense.Currency, expense.PaidByUserID, expense.ID, expense.UpdatedAt,
+		expense.Currency, expense.PaidByUserID, expense.ID, expense.UpdatedAt, expense.Adjustments,
 	)
 	if err != nil {
 		return false, fmt.Errorf("updating expense: %w", err)
@@ -336,7 +336,7 @@ func (r *expenseRepository) DeleteSplits(ctx context.Context, expenseID string) 
 
 func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID string) ([]models.ReceiptItem, error) {
 	query := `SELECT id, expense_id, name, price, created_at
-	          FROM receipt_items WHERE expense_id = $1`
+	          FROM receipt_items WHERE expense_id = $1 ORDER BY position, created_at, id`
 
 	rows, err := r.getQuerier().Query(ctx, query, expenseID)
 	if err != nil {
@@ -397,10 +397,10 @@ func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID strin
 }
 
 func (r *expenseRepository) CreateReceiptItem(ctx context.Context, item *models.ReceiptItem) error {
-	query := `INSERT INTO receipt_items (id, expense_id, name, price, created_at)
-	          VALUES ($1, $2, $3, $4, NOW())`
+	query := `INSERT INTO receipt_items (id, expense_id, name, price, position, created_at)
+	          VALUES ($1, $2, $3, $4, $5, NOW())`
 
-	_, err := r.getQuerier().Exec(ctx, query, item.ID, item.ExpenseID, item.Name, item.Price)
+	_, err := r.getQuerier().Exec(ctx, query, item.ID, item.ExpenseID, item.Name, item.Price, item.Position)
 	if err != nil {
 		return fmt.Errorf("creating receipt item: %w", err)
 	}
