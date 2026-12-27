@@ -18,6 +18,8 @@ type GroupRepository interface {
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
 	SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error
+	GetBudget(ctx context.Context, groupID string) (*models.Budget, error)
+	SetBudget(ctx context.Context, groupID string, budget *models.Budget) error
 	GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error)
 	SetTripAnswer(ctx context.Context, groupID string, isOver bool) error
 	GetShownStory(ctx context.Context, groupID string) (from, to string, shownAt time.Time, err error)
@@ -282,6 +284,23 @@ func (r *groupRepository) SetDefaultSplit(ctx context.Context, groupID string, s
 	query := `UPDATE groups SET default_split = $1 WHERE id = $2`
 	if _, err := r.getQuerier().Exec(ctx, query, split, groupID); err != nil {
 		return fmt.Errorf("setting default split: %w", err)
+	}
+	return nil
+}
+
+// GetBudget returns nil when the group has none.
+func (r *groupRepository) GetBudget(ctx context.Context, groupID string) (*models.Budget, error) {
+	var budget *models.Budget
+	if err := r.getQuerier().QueryRow(ctx, `SELECT budget FROM groups WHERE id = $1`, groupID).Scan(&budget); err != nil {
+		return nil, fmt.Errorf("getting budget: %w", err)
+	}
+	return budget, nil
+}
+
+// SetBudget clears it when the budget is nil.
+func (r *groupRepository) SetBudget(ctx context.Context, groupID string, budget *models.Budget) error {
+	if _, err := r.getQuerier().Exec(ctx, `UPDATE groups SET budget = $1 WHERE id = $2`, budget, groupID); err != nil {
+		return fmt.Errorf("setting budget: %w", err)
 	}
 	return nil
 }

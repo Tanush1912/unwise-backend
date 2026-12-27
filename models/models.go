@@ -61,6 +61,25 @@ type DefaultSplit struct {
 	MemberIDs []string           `json:"member_ids"`
 }
 
+// Budget is what a group plans to spend between two dates, both included.
+type Budget struct {
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency"`
+	From     string  `json:"from"`
+	To       string  `json:"to"`
+	// CountsEarlier includes bills from before the trip, such as a villa booked in advance.
+	CountsEarlier bool `json:"counts_earlier"`
+}
+
+type BudgetStatus struct {
+	Budget
+	Spent float64 `json:"spent"`
+	// Days is what was spent on each date.
+	Days map[string]float64 `json:"days"`
+	// IsEstimate means that other currencies were added at today's rates.
+	IsEstimate bool `json:"is_estimate"`
+}
+
 type TransactionCategory string
 
 const (
@@ -435,6 +454,8 @@ type TabTile struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Emoji string `json:"emoji"`
+	// Kind is "food" or "drink".
+	Kind string `json:"kind"`
 	// Counts holds how many each person had, by user ID.
 	Counts map[string]int `json:"counts"`
 }

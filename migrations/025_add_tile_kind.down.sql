@@ -1,0 +1,1 @@
+ALTER TABLE tab_tiles DROP COLUMN IF EXISTS kind;

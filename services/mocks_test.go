@@ -129,6 +129,12 @@ func (m *mockGroupRepo) ShowStory(ctx context.Context, groupID, from, to string)
 func (m *mockGroupRepo) SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error {
 	return nil
 }
+func (m *mockGroupRepo) GetBudget(ctx context.Context, groupID string) (*models.Budget, error) {
+	return nil, nil
+}
+func (m *mockGroupRepo) SetBudget(ctx context.Context, groupID string, budget *models.Budget) error {
+	return nil
+}
 func (m *mockGroupRepo) Lock(ctx context.Context, id string) error                     { return nil }
 func (m *mockGroupRepo) Delete(ctx context.Context, id string) error                   { return nil }
 func (m *mockGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {

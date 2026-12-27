@@ -69,6 +69,8 @@ func main() {
 
 	wrappedHandlers := handlers.NewWrappedHandlers(services.NewWrappedService(expenseRepo, groupRepo, rateService))
 
+	budgetHandlers := handlers.NewBudgetHandlers(services.NewBudgetService(expenseRepo, groupRepo, rateService))
+
 	linkService := services.NewLinkService(repository.NewLinkRepository(db), groupRepo, userRepo, expenseRepo, friendRepo, userService, db)
 	linkHandlers := handlers.NewLinkHandlers(linkService)
 	tabHandlers := handlers.NewTabHandlers(services.NewTabService(repository.NewTabRepository(db), groupRepo, linkService, gemini))
@@ -157,6 +159,7 @@ func main() {
 		importHandlers.RegisterRoutes(r)
 		linkHandlers.RegisterRoutes(r)
 		tabHandlers.RegisterRoutes(r)
+		budgetHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})
 

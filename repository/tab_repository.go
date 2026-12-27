@@ -42,7 +42,7 @@ func (r *TabRepository) Open(ctx context.Context, groupID, id string, tiles []mo
 			return nil
 		}
 		for _, tile := range tiles {
-			if _, err := q.Exec(ctx, `INSERT INTO tab_tiles (id, tab_id, name, emoji) VALUES ($1, $2, $3, $4)`, tile.ID, id, tile.Name, tile.Emoji); err != nil {
+			if _, err := q.Exec(ctx, `INSERT INTO tab_tiles (id, tab_id, name, emoji, kind) VALUES ($1, $2, $3, $4, $5)`, tile.ID, id, tile.Name, tile.Emoji, tile.Kind); err != nil {
 				return fmt.Errorf("adding tile: %w", err)
 			}
 		}
@@ -50,17 +50,18 @@ func (r *TabRepository) Open(ctx context.Context, groupID, id string, tiles []mo
 	})
 }
 
-// LastTiles returns what the group had on its previous tab, most popular first.
-func (r *TabRepository) LastTiles(ctx context.Context, groupID string, most int) ([]models.TabTile, error) {
+// FavouriteTiles returns what the group had on earlier tabs, most popular first.
+func (r *TabRepository) FavouriteTiles(ctx context.Context, groupID string, most int) ([]models.TabTile, error) {
 	rows, err := r.db.Pool.Query(ctx, `
-		SELECT t.name, t.emoji FROM tab_tiles t JOIN tab_taps p ON p.tile_id = t.id
-		WHERE t.tab_id = (SELECT id FROM tabs WHERE group_id = $1 AND closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT 1)
-		GROUP BY t.id, t.name, t.emoji ORDER BY COUNT(*) DESC, t.name LIMIT $2`, groupID, most)
+		SELECT MIN(t.name), MIN(t.emoji), MIN(t.kind) FROM tabs b
+		JOIN tab_tiles t ON t.tab_id = b.id JOIN tab_taps p ON p.tile_id = t.id
+		WHERE b.group_id = $1 AND b.closed_at IS NOT NULL
+		GROUP BY LOWER(t.name) ORDER BY COUNT(*) DESC, LOWER(t.name) LIMIT $2`, groupID, most)
 	if err != nil {
-		return nil, fmt.Errorf("getting last tiles: %w", err)
+		return nil, fmt.Errorf("getting favourite tiles: %w", err)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (tile models.TabTile, err error) {
-		err = row.Scan(&tile.Name, &tile.Emoji)
+		err = row.Scan(&tile.Name, &tile.Emoji, &tile.Kind)
 		return tile, err
 	})
 }
@@ -71,7 +72,7 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 		return nil, fmt.Errorf("getting tab: %w", err)
 	}
 	rows, err := r.db.Pool.Query(ctx, `
-		SELECT t.id, t.name, t.emoji, COALESCE(c.counts, '{}') FROM tab_tiles t
+		SELECT t.id, t.name, t.emoji, t.kind, COALESCE(c.counts, '{}') FROM tab_tiles t
 		LEFT JOIN (
 			SELECT tile_id, jsonb_object_agg(user_id, n) counts
 			FROM (SELECT tile_id, user_id, COUNT(*) n FROM tab_taps WHERE tab_id = $1 GROUP BY tile_id, user_id) x GROUP BY tile_id
@@ -96,8 +97,8 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 // AddTile reports false when the tab is full.
 func (r *TabRepository) AddTile(ctx context.Context, tabID string, tile models.TabTile, most int) (bool, error) {
 	tag, err := r.db.Pool.Exec(ctx, `
-		INSERT INTO tab_tiles (id, tab_id, name, emoji) SELECT $1, $2::varchar, $3, $4
-		WHERE (SELECT COUNT(*) FROM tab_tiles WHERE tab_id = $2::varchar) < $5`, tile.ID, tabID, tile.Name, tile.Emoji, most)
+		INSERT INTO tab_tiles (id, tab_id, name, emoji, kind) SELECT $1, $2::varchar, $3, $4, $6
+		WHERE (SELECT COUNT(*) FROM tab_tiles WHERE tab_id = $2::varchar) < $5`, tile.ID, tabID, tile.Name, tile.Emoji, most, tile.Kind)
 	if err != nil {
 		return false, fmt.Errorf("adding tile: %w", err)
 	}

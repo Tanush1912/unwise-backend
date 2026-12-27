@@ -16,17 +16,25 @@ import (
 )
 
 const (
-	maxTiles        = 30
-	maxTaps         = 1000
-	maxTileName     = 30
-	latestTaps      = 5
-	rememberedTiles = 8
-	maxMatchLines   = 100
+	maxTiles       = 40
+	maxTaps        = 1000
+	maxTileName    = 30
+	latestTaps     = 5
+	favouriteTiles = 12
+	maxMatchLines  = 100
 )
 
+const (
+	tileFood  = "food"
+	tileDrink = "drink"
+)
+
+// firstTiles are on every tab, the most common first. Things the group had before come first.
 var firstTiles = []models.TabTile{
-	{Name: "Beer", Emoji: "🍺"}, {Name: "Cocktail", Emoji: "🍹"}, {Name: "Soft drink", Emoji: "🥤"},
-	{Name: "Water", Emoji: "💧"}, {Name: "Starter", Emoji: "🍟"}, {Name: "Main", Emoji: "🍛"},
+	{Name: "Starter", Emoji: "🍢", Kind: tileFood}, {Name: "Main", Emoji: "🍛", Kind: tileFood}, {Name: "Bread", Emoji: "🫓", Kind: tileFood},
+	{Name: "Rice", Emoji: "🍚", Kind: tileFood}, {Name: "Fries", Emoji: "🍟", Kind: tileFood}, {Name: "Dessert", Emoji: "🍰", Kind: tileFood},
+	{Name: "Water", Emoji: "💧", Kind: tileDrink}, {Name: "Soft drink", Emoji: "🥤", Kind: tileDrink}, {Name: "Beer", Emoji: "🍺", Kind: tileDrink},
+	{Name: "Cocktail", Emoji: "🍹", Kind: tileDrink}, {Name: "Wine", Emoji: "🍷", Kind: tileDrink}, {Name: "Shot", Emoji: "🥃", Kind: tileDrink},
 }
 
 type TabService struct {
@@ -52,12 +60,14 @@ func (s *TabService) GroupForCode(ctx context.Context, code string) (string, err
 
 // Open returns the group's open tab, after starting one if needed.
 func (s *TabService) Open(ctx context.Context, groupID string) (*models.Tab, error) {
-	tiles, err := s.tabRepo.LastTiles(ctx, groupID, rememberedTiles)
+	tiles, err := s.tabRepo.FavouriteTiles(ctx, groupID, favouriteTiles)
 	if err != nil {
-		return nil, apperrors.DatabaseError("getting last tiles", err)
+		return nil, apperrors.DatabaseError("getting favourite tiles", err)
 	}
-	if len(tiles) == 0 {
-		tiles = slices.Clone(firstTiles)
+	for _, tile := range firstTiles {
+		if !slices.ContainsFunc(tiles, func(t models.TabTile) bool { return strings.EqualFold(t.Name, tile.Name) }) {
+			tiles = append(tiles, tile)
+		}
 	}
 	for i := range tiles {
 		tiles[i].ID = uuid.NewString()
@@ -103,7 +113,7 @@ func (s *TabService) openID(ctx context.Context, groupID string) (string, error)
 	return id, nil
 }
 
-func (s *TabService) AddTile(ctx context.Context, groupID, name, emoji string) error {
+func (s *TabService) AddTile(ctx context.Context, groupID, name, emoji, kind string) error {
 	tabID, err := s.openID(ctx, groupID)
 	if err != nil {
 		return err
@@ -116,7 +126,10 @@ func (s *TabService) AddTile(ctx context.Context, groupID, name, emoji string) e
 	if length := utf8.RuneCountInString(emoji); length == 0 || length > 10 {
 		emoji = "🍽️"
 	}
-	added, err := s.tabRepo.AddTile(ctx, tabID, models.TabTile{ID: uuid.NewString(), Name: name, Emoji: emoji}, maxTiles)
+	if kind != tileDrink {
+		kind = tileFood
+	}
+	added, err := s.tabRepo.AddTile(ctx, tabID, models.TabTile{ID: uuid.NewString(), Name: name, Emoji: emoji, Kind: kind}, maxTiles)
 	if err != nil {
 		return apperrors.DatabaseError("adding tile", err)
 	}
