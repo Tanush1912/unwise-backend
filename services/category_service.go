@@ -32,7 +32,7 @@ var knownWords = []struct {
 	category string
 	words    *regexp.Regexp
 }{
-	{"home", regexp.MustCompile(`(?i)\b(rent|electricity|wi-?fi|internet|broadband|gas bill|water bill|maid|maintenance|deposit|council tax)\b`)},
+	{"home", regexp.MustCompile(`(?i)\b(rent|electricity|wi-?fi|internet|broadband|gas bill|water bill|maid|council tax)\b`)},
 	{"groceries", regexp.MustCompile(`(?i)\b(grocer(y|ies)|supermarket|vegetables|milk|bigbasket|blinkit|zepto|instamart|tesco|lidl|aldi|sainsbury'?s)\b`)},
 	{"stay", regexp.MustCompile(`(?i)\b(hotel|hostel|airbnb|villa|resort|homestay)\b`)},
 	{"travel", regexp.MustCompile(`(?i)\b(uber|ola|cab|taxi|flights?|train|bus|metro|tram|petrol|fuel|diesel|parking|toll|scooters?|auto rickshaw)\b`)},
