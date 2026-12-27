@@ -375,6 +375,7 @@ type SharedGroup struct {
 	Bills     []SharedBill   `json:"bills"`
 	// Suggestions are still waiting for a member to accept them.
 	Suggestions []Suggestion `json:"suggestions"`
+	HasOpenTab  bool         `json:"has_open_tab"`
 }
 
 type SharedMember struct {
@@ -419,4 +420,27 @@ type SearchResult struct {
 	PaidBy      string  `json:"paid_by"`
 	// Item is the receipt line that matched, when the bill's own name did not.
 	Item string `json:"item,omitempty"`
+}
+
+// Tab is a live count of what people are having while they are out.
+type Tab struct {
+	ID       string         `json:"id"`
+	OpenedAt time.Time      `json:"opened_at"`
+	Tiles    []TabTile      `json:"tiles"`
+	Latest   []TabTap       `json:"latest"`
+	People   []SharedMember `json:"people"`
+}
+
+type TabTile struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Emoji string `json:"emoji"`
+	// Counts holds how many each person had, by user ID.
+	Counts map[string]int `json:"counts"`
+}
+
+type TabTap struct {
+	ID     string `json:"id"`
+	TileID string `json:"tile_id"`
+	UserID string `json:"user_id"`
 }

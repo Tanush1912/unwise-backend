@@ -1,0 +1,140 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"unwise-backend/database"
+	"unwise-backend/models"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type TabRepository struct {
+	db *database.DB
+}
+
+func NewTabRepository(db *database.DB) *TabRepository {
+	return &TabRepository{db: db}
+}
+
+// OpenID returns an empty ID when the group has no open tab.
+func (r *TabRepository) OpenID(ctx context.Context, groupID string) (id string, err error) {
+	err = r.db.Pool.QueryRow(ctx, `SELECT id FROM tabs WHERE group_id = $1 AND closed_at IS NULL`, groupID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("finding open tab: %w", err)
+	}
+	return id, nil
+}
+
+// Open starts a tab with the given tiles, unless someone else just did.
+func (r *TabRepository) Open(ctx context.Context, groupID, id string, tiles []models.TabTile) error {
+	return r.db.WithTx(ctx, func(q database.Querier) error {
+		tag, err := q.Exec(ctx, `INSERT INTO tabs (id, group_id) VALUES ($1, $2) ON CONFLICT (group_id) WHERE closed_at IS NULL DO NOTHING`, id, groupID)
+		if err != nil {
+			return fmt.Errorf("opening tab: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		for _, tile := range tiles {
+			if _, err := q.Exec(ctx, `INSERT INTO tab_tiles (id, tab_id, name, emoji) VALUES ($1, $2, $3, $4)`, tile.ID, id, tile.Name, tile.Emoji); err != nil {
+				return fmt.Errorf("adding tile: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// LastTiles returns what the group had on its previous tab, most popular first.
+func (r *TabRepository) LastTiles(ctx context.Context, groupID string, most int) ([]models.TabTile, error) {
+	rows, err := r.db.Pool.Query(ctx, `
+		SELECT t.name, t.emoji FROM tab_tiles t JOIN tab_taps p ON p.tile_id = t.id
+		WHERE t.tab_id = (SELECT id FROM tabs WHERE group_id = $1 AND closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT 1)
+		GROUP BY t.id, t.name, t.emoji ORDER BY COUNT(*) DESC, t.name LIMIT $2`, groupID, most)
+	if err != nil {
+		return nil, fmt.Errorf("getting last tiles: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (tile models.TabTile, err error) {
+		err = row.Scan(&tile.Name, &tile.Emoji)
+		return tile, err
+	})
+}
+
+func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models.Tab, error) {
+	tab := &models.Tab{ID: id}
+	if err := r.db.Pool.QueryRow(ctx, `SELECT opened_at FROM tabs WHERE id = $1`, id).Scan(&tab.OpenedAt); err != nil {
+		return nil, fmt.Errorf("getting tab: %w", err)
+	}
+	rows, err := r.db.Pool.Query(ctx, `
+		SELECT t.id, t.name, t.emoji, COALESCE(c.counts, '{}') FROM tab_tiles t
+		LEFT JOIN (
+			SELECT tile_id, jsonb_object_agg(user_id, n) counts
+			FROM (SELECT tile_id, user_id, COUNT(*) n FROM tab_taps WHERE tab_id = $1 GROUP BY tile_id, user_id) x GROUP BY tile_id
+		) c ON c.tile_id = t.id
+		WHERE t.tab_id = $1 ORDER BY t.created_at, t.id`, id)
+	if err != nil {
+		return nil, fmt.Errorf("getting tiles: %w", err)
+	}
+	if tab.Tiles, err = pgx.CollectRows(rows, pgx.RowToStructByPos[models.TabTile]); err != nil {
+		return nil, fmt.Errorf("reading tiles: %w", err)
+	}
+	rows, err = r.db.Pool.Query(ctx, `SELECT id, tile_id, user_id FROM tab_taps WHERE tab_id = $1 ORDER BY created_at DESC LIMIT $2`, id, latest)
+	if err != nil {
+		return nil, fmt.Errorf("getting taps: %w", err)
+	}
+	if tab.Latest, err = pgx.CollectRows(rows, pgx.RowToStructByPos[models.TabTap]); err != nil {
+		return nil, fmt.Errorf("reading taps: %w", err)
+	}
+	return tab, nil
+}
+
+// AddTile reports false when the tab is full.
+func (r *TabRepository) AddTile(ctx context.Context, tabID string, tile models.TabTile, most int) (bool, error) {
+	tag, err := r.db.Pool.Exec(ctx, `
+		INSERT INTO tab_tiles (id, tab_id, name, emoji) SELECT $1, $2::varchar, $3, $4
+		WHERE (SELECT COUNT(*) FROM tab_tiles WHERE tab_id = $2::varchar) < $5`, tile.ID, tabID, tile.Name, tile.Emoji, most)
+	if err != nil {
+		return false, fmt.Errorf("adding tile: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// Tap adds one of the tile for each person. The IDs are made from the given one, so repeating a
+// request changes nothing. It reports false when the tab is full or the tile is not on it.
+func (r *TabRepository) Tap(ctx context.Context, tabID, id, tileID string, userIDs []string, most int) (bool, error) {
+	tag, err := r.db.Pool.Exec(ctx, `
+		INSERT INTO tab_taps (id, tab_id, tile_id, user_id)
+		SELECT $1::varchar || ':' || u, $2::varchar, $3::varchar, u FROM unnest($4::varchar[]) u
+		WHERE EXISTS (SELECT 1 FROM tab_tiles WHERE id = $3::varchar AND tab_id = $2::varchar)
+		  AND (SELECT COUNT(*) FROM tab_taps WHERE tab_id = $2::varchar) < $5
+		ON CONFLICT (id) DO UPDATE SET user_id = tab_taps.user_id`, id, tabID, tileID, userIDs, most)
+	if err != nil {
+		return false, fmt.Errorf("adding taps: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// Untap takes back the last one of the tile for each person.
+func (r *TabRepository) Untap(ctx context.Context, tabID, tileID string, userIDs []string) error {
+	_, err := r.db.Pool.Exec(ctx, `
+		DELETE FROM tab_taps WHERE id IN (
+			SELECT DISTINCT ON (user_id) id FROM tab_taps
+			WHERE tab_id = $1 AND tile_id = $2 AND user_id = ANY($3) ORDER BY user_id, created_at DESC
+		)`, tabID, tileID, userIDs)
+	if err != nil {
+		return fmt.Errorf("removing taps: %w", err)
+	}
+	return nil
+}
+
+func (r *TabRepository) Close(ctx context.Context, groupID, id string) error {
+	if _, err := r.db.Pool.Exec(ctx, `UPDATE tabs SET closed_at = NOW() WHERE id = $1 AND group_id = $2 AND closed_at IS NULL`, id, groupID); err != nil {
+		return fmt.Errorf("closing tab: %w", err)
+	}
+	return nil
+}

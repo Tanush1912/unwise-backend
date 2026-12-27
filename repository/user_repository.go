@@ -233,6 +233,7 @@ func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, ta
 		`UPDATE receipt_item_assignments SET user_id = $2 WHERE user_id = $1`,
 		`UPDATE expenses SET paid_by_user_id = $2 WHERE paid_by_user_id = $1`,
 		`UPDATE suggestions SET paid_by = $2 WHERE paid_by = $1`,
+		`UPDATE tab_taps SET user_id = $2 WHERE user_id = $1`,
 		`UPDATE groups SET default_split = REPLACE(default_split::TEXT, $1, $2)::JSONB WHERE default_split::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE suggestions SET suggested_by = $2 WHERE suggested_by = $1`,
 	}
