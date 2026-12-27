@@ -186,12 +186,13 @@ func (r *expenseRepository) GetByGroupID(ctx context.Context, groupID string) ([
 	return expenses, nil
 }
 
-// IsIDTaken reports whether another group has a tab or a suggestion with this ID, which its own
-// expense will need.
+// IsIDTaken reports whether another group has a tab, a suggestion or a deleted expense with this
+// ID. Its own expense will need it, and its history can be found by it.
 func (r *expenseRepository) IsIDTaken(ctx context.Context, id, groupID string) (isTaken bool, err error) {
 	err = r.getQuerier().QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM tabs WHERE id = $1 AND group_id <> $2)
-		    OR EXISTS (SELECT 1 FROM suggestions WHERE id = $1 AND group_id <> $2)`, id, groupID).Scan(&isTaken)
+		    OR EXISTS (SELECT 1 FROM suggestions WHERE id = $1 AND group_id <> $2)
+		    OR EXISTS (SELECT 1 FROM expense_history WHERE expense_id = $1 AND group_id <> $2)`, id, groupID).Scan(&isTaken)
 	if err != nil {
 		return false, fmt.Errorf("checking expense ID: %w", err)
 	}
@@ -335,7 +336,9 @@ func (r *expenseRepository) DeleteSplits(ctx context.Context, expenseID string) 
 
 func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID string) ([]models.ReceiptItem, error) {
 	query := `SELECT id, expense_id, name, price, created_at
-	          FROM receipt_items WHERE expense_id = $1 ORDER BY position, created_at, id`
+	          FROM receipt_items WHERE expense_id = $1
+	          -- Older items all have the same position and time, so their place in the table has to do.
+	          ORDER BY position, ctid`
 
 	rows, err := r.getQuerier().Query(ctx, query, expenseID)
 	if err != nil {

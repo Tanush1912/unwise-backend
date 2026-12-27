@@ -15,4 +15,7 @@ CREATE TABLE expense_history (
 CREATE INDEX idx_expense_history_expense ON expense_history(expense_id, created_at);
 CREATE INDEX idx_expense_history_group ON expense_history(group_id, created_at) WHERE action <> 'added';
 
+-- Messages come back together with their bill.
+ALTER TABLE comments DROP CONSTRAINT comments_expense_id_fkey;
+
 ALTER TABLE expense_history ENABLE ROW LEVEL SECURITY;

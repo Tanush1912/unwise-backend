@@ -146,8 +146,45 @@ func (s *expenseService) Restore(ctx context.Context, expenseID, userID string) 
 	if events[0].Action != "deleted" || v == nil {
 		return nil, apperrors.InvalidRequest("This bill is not deleted.")
 	}
-	expense, splits := v.Expense(expenseID, events[0].GroupID)
-	return s.create(ctx, userID, expense, splits, "restored")
+	expense, splits := withoutRepeats(v).Expense(expenseID, events[0].GroupID)
+	// Everyone who was on it can be on it again, even if they have left since.
+	before := *expense
+	before.Splits = splits
+	return s.create(ctx, userID, expense, splits, "restored", &before)
+}
+
+// withoutRepeats lists everyone once. Someone who took over the place of a guest can be on an older
+// version twice.
+func withoutRepeats(v *models.ExpenseVersion) *models.ExpenseVersion {
+	once := *v
+	once.Payers, once.Splits = mergeShares(v.Payers), mergeShares(v.Splits)
+	once.Items = slices.Clone(v.Items)
+	for i, item := range once.Items {
+		once.Items[i].People = slices.Compact(slices.Sorted(slices.Values(item.People)))
+	}
+	return &once
+}
+
+// mergeShares adds up the shares of someone who took over the place of a guest on the same bill.
+func mergeShares(shares []models.VersionShare) []models.VersionShare {
+	add := func(a, b *float64) *float64 {
+		if a == nil || b == nil {
+			return cmp.Or(a, b)
+		}
+		sum := *a + *b
+		return &sum
+	}
+	merged := []models.VersionShare{}
+	for _, share := range shares {
+		i := slices.IndexFunc(merged, func(m models.VersionShare) bool { return m.UserID == share.UserID })
+		if i < 0 {
+			merged = append(merged, share)
+			continue
+		}
+		merged[i].Amount += share.Amount
+		merged[i].Percentage, merged[i].Shares = add(merged[i].Percentage, share.Percentage), add(merged[i].Shares, share.Shares)
+	}
+	return merged
 }
 
 func (s *expenseService) deleteAndRecord(ctx context.Context, q database.Querier, expense *models.Expense, userID string) error {

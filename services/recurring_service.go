@@ -121,12 +121,12 @@ func (s *RecurringService) addNext(ctx context.Context, groupID, id string, toda
 		if err != nil {
 			return err
 		}
-		version := *bill.Bill
+		version := withoutRepeats(bill.Bill)
 		version.DateISO = time.Date(bill.NextOn.Year(), bill.NextOn.Month(), bill.NextOn.Day(), billHour, 0, 0, 0, location)
 		version.Date, version.Time = version.DateISO.Format(time.DateOnly), version.DateISO.Format("15:04")
 		version.RecurringID, version.ReceiptImageURL = &bill.ID, nil
 		expense, splits := version.Expense(uuid.NewString(), bill.GroupID)
-		if err := s.expenses.insert(ctx, q, bill.UserID, expense, splits, "added"); err != nil {
+		if err := s.expenses.insert(ctx, q, bill.UserID, expense, splits, "added", nil); err != nil {
 			return err
 		}
 		if err := s.recurringRepo.SetNext(ctx, q, id, nextAfter(bill.StartOn, bill.Every, bill.NextOn)); err != nil {
