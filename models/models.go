@@ -425,8 +425,8 @@ type FriendGroupBalance struct {
 // Person is someone who can be added.
 type Person struct {
 	UserInfo
-	// workaround: pages from before 2026-12-28 use this to add someone, and break without it. It has
-	// the ID, which is accepted in place of an address. Remove when those pages are gone (2027-02).
+	// Email is what adds this person: the address that was searched for, or else their ID. It has this
+	// name because older pages use it like that.
 	Email string `json:"email"`
 }
 
