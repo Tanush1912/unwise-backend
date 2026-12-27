@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,9 +23,19 @@ type DB struct {
 	Pool *pgxpool.Pool
 }
 
+// escapeLogin lets a password have an @ in it. The driver takes the first one for the end of the login.
+func escapeLogin(databaseURL string) string {
+	scheme, rest, _ := strings.Cut(databaseURL, "://")
+	end := strings.LastIndex(rest, "@")
+	if end < 0 {
+		return databaseURL
+	}
+	return scheme + "://" + strings.ReplaceAll(rest[:end], "@", "%40") + rest[end:]
+}
+
 func New(databaseURL string) (*DB, error) {
 	zap.L().Info("Initializing database connection pool")
-	config, err := pgxpool.ParseConfig(databaseURL)
+	config, err := pgxpool.ParseConfig(escapeLogin(databaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("reading database address: %w", err)
 	}
