@@ -39,7 +39,7 @@ type CreateExpenseRequest struct {
 	Adjustments     []models.Adjustment        `json:"adjustments,omitempty"`
 	Date            *time.Time                 `json:"date,omitempty"`
 	// Leave it out to save the expense even if the live tab has changed.
-	TabTaps *int `json:"tab_taps,omitempty"`
+	TabVersion *int `json:"tab_version,omitempty"`
 }
 
 type ReceiptItemRequest struct {
@@ -173,7 +173,7 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		Adjustments:     req.Adjustments,
 		Payers:          req.Payers,
 		PaidByUserID:    req.PaidByUserID,
-		TabTaps:         req.TabTaps,
+		TabVersion:      req.TabVersion,
 	}
 
 	if req.Date != nil {

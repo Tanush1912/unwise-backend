@@ -23,7 +23,7 @@ type ExpenseRepository interface {
 	GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error)
 	Create(ctx context.Context, expense *models.Expense) error
 	IsIDTaken(ctx context.Context, id, groupID string) (bool, error)
-	CloseTab(ctx context.Context, id, groupID string) (taps int, err error)
+	CloseTab(ctx context.Context, id, groupID string) (version int, err error)
 	Update(ctx context.Context, expense *models.Expense) (bool, error)
 	GetExplanation(ctx context.Context, id, key string) (string, error)
 	UpdateExplanation(ctx context.Context, id, explanation, key string) error
@@ -198,19 +198,18 @@ func (r *expenseRepository) IsIDTaken(ctx context.Context, id, groupID string) (
 	return isTaken, nil
 }
 
-// CloseTab closes the tab that an expense is made from, if it is one, and returns how many things
-// are on it. Locking it first keeps out taps that arrive at the same moment.
-func (r *expenseRepository) CloseTab(ctx context.Context, id, groupID string) (taps int, err error) {
+// CloseTab closes the tab that an expense is made from, if it is one, and returns its version. Locking it first keeps out taps that arrive at the same moment.
+func (r *expenseRepository) CloseTab(ctx context.Context, id, groupID string) (version int, err error) {
 	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM tabs WHERE id = $1 AND group_id = $2 FOR UPDATE`, id, groupID); err != nil {
 		return 0, fmt.Errorf("locking tab: %w", err)
 	}
 	if _, err := r.getQuerier().Exec(ctx, `UPDATE tabs SET closed_at = NOW() WHERE id = $1 AND group_id = $2 AND closed_at IS NULL`, id, groupID); err != nil {
 		return 0, fmt.Errorf("closing tab: %w", err)
 	}
-	if err := r.getQuerier().QueryRow(ctx, `SELECT COUNT(*) FROM tab_taps WHERE tab_id = $1 AND removed_by IS NULL`, id).Scan(&taps); err != nil {
-		return 0, fmt.Errorf("counting taps: %w", err)
+	if err := r.getQuerier().QueryRow(ctx, tabVersion, id).Scan(&version); err != nil {
+		return 0, fmt.Errorf("getting tab version: %w", err)
 	}
-	return taps, nil
+	return version, nil
 }
 
 func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense) error {
