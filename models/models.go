@@ -14,7 +14,6 @@ type User struct {
 	ClaimedAt     *time.Time `json:"claimed_at,omitempty" db:"claimed_at"`
 	CreatedAt     time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at" db:"updated_at"`
-	Balance       float64    `json:"balance,omitempty"`
 }
 
 type Currency struct {
@@ -47,9 +46,6 @@ type Group struct {
 	UpdatedAt       time.Time `json:"updated_at" db:"updated_at"`
 	MemberCount     int       `json:"member_count,omitempty" db:"member_count"`
 	Members         []User    `json:"members,omitempty"`
-	Balances        []Balance `json:"balances,omitempty"`
-	TotalSpend      float64   `json:"total_spend,omitempty"`
-	HasDebts        bool      `json:"has_debts,omitempty"`
 }
 
 type TransactionCategory string
@@ -148,67 +144,6 @@ type Balance struct {
 	OwedToUserID *string `json:"owed_to_user_id,omitempty"`
 }
 
-type GroupMemberWithBalance struct {
-	ID        string  `json:"id"`
-	Name      string  `json:"name"`
-	Email     string  `json:"email"`
-	AvatarURL *string `json:"avatar_url,omitempty"`
-	Balance   float64 `json:"balance"`
-}
-
-type GroupSummary struct {
-	TotalNet float64      `json:"total_net"`
-	State    BalanceState `json:"state"`
-}
-
-type GroupWithBalances struct {
-	ID           string                   `json:"id"`
-	Name         string                   `json:"name"`
-	Type         GroupType                `json:"type,omitempty"`
-	CreatedAt    time.Time                `json:"created_at,omitempty"`
-	UpdatedAt    time.Time                `json:"updated_at,omitempty"`
-	Members      []GroupMemberWithBalance `json:"members"`
-	Summary      GroupSummary             `json:"summary"`
-	MemberCount  int                      `json:"member_count,omitempty"`
-	TotalBalance float64                  `json:"total_balance,omitempty"`
-
-	DefaultCurrency string `json:"default_currency"`
-}
-
-type UserBalance struct {
-	UserID     string        `json:"user_id"`
-	NetBalance float64       `json:"net_balance"`
-	OwesTo     []OwesToEntry `json:"owes_to"`
-}
-
-type OwesToEntry struct {
-	UserID string  `json:"user_id"`
-	Amount float64 `json:"amount"`
-}
-
-type GroupBalancesResponse struct {
-	TotalGroupSpending float64       `json:"total_group_spending"`
-	UserBalances       []UserBalance `json:"user_balances"`
-}
-
-type BalanceState string
-
-const (
-	BalanceStateOwed    BalanceState = "OWED"
-	BalanceStateOwes    BalanceState = "OWES"
-	BalanceStateSettled BalanceState = "SETTLED"
-)
-
-type BalanceSummary struct {
-	UserID          string       `json:"user_id"`
-	TotalNet        float64      `json:"total_net"`
-	TotalOwedToUser float64      `json:"total_owed_to_user"`
-	TotalUserOwes   float64      `json:"total_user_owes"`
-	CountOwedToUser int          `json:"count_owed_to_user"`
-	CountUserOwes   int          `json:"count_user_owes"`
-	State           BalanceState `json:"state"`
-}
-
 type DebtEdge struct {
 	FromUser UserInfo `json:"from_user"`
 	ToUser   UserInfo `json:"to_user"`
@@ -223,8 +158,7 @@ type UserInfo struct {
 }
 
 type GroupBalancesEdgeResponse struct {
-	Summary BalanceSummary `json:"summary"`
-	Debts   []DebtEdge     `json:"debts"`
+	Debts []DebtEdge `json:"debts"`
 }
 
 type Settlement struct {
@@ -273,12 +207,12 @@ type DashboardMetrics struct {
 }
 
 type DashboardGroup struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
-	AvatarURL        *string   `json:"avatar_url,omitempty"`
-	Currency         string    `json:"currency"`
-	MyBalanceInGroup float64   `json:"my_balance_in_group"`
-	LastActivityAt   time.Time `json:"last_activity_at"`
+	ID             string           `json:"id"`
+	Name           string           `json:"name"`
+	AvatarURL      *string          `json:"avatar_url,omitempty"`
+	Currency       string           `json:"currency"`
+	Balances       []CurrencyAmount `json:"balances"`
+	LastActivityAt time.Time        `json:"last_activity_at"`
 }
 
 type Comment struct {

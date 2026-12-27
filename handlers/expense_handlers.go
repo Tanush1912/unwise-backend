@@ -20,6 +20,7 @@ import (
 type CreateExpenseRequest struct {
 	GroupID         string                     `json:"group_id"`
 	TotalAmount     float64                    `json:"total_amount"`
+	Currency        string                     `json:"currency"`
 	Description     string                     `json:"description"`
 	ReceiptImageURL *string                    `json:"receipt_image_url,omitempty"`
 	Type            models.ExpenseType         `json:"split_method"`
@@ -43,6 +44,7 @@ type ReceiptItemRequest struct {
 
 type UpdateExpenseRequest struct {
 	TotalAmount     float64                    `json:"total_amount"`
+	Currency        string                     `json:"currency"`
 	Description     string                     `json:"description"`
 	ReceiptImageURL *string                    `json:"receipt_image_url,omitempty"`
 	Type            models.ExpenseType         `json:"split_method"`
@@ -146,6 +148,7 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 	expense := &models.Expense{
 		GroupID:         req.GroupID,
 		TotalAmount:     req.TotalAmount,
+		Currency:        req.Currency,
 		Description:     req.Description,
 		ReceiptImageURL: req.ReceiptImageURL,
 		Type:            req.Type,
@@ -240,6 +243,7 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 
 	expense := &models.Expense{
 		TotalAmount:     req.TotalAmount,
+		Currency:        req.Currency,
 		Description:     req.Description,
 		ReceiptImageURL: req.ReceiptImageURL,
 		Type:            req.Type,

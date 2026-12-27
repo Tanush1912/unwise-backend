@@ -68,14 +68,11 @@ func (m *mockExpenseRepo) GetSplitsByExpenseIDs(ctx context.Context, expenseIDs 
 func (m *mockExpenseRepo) GetPayersByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpensePayer, error) {
 	return nil, nil
 }
-func (m *mockExpenseRepo) GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string]float64, error) {
+func (m *mockExpenseRepo) GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string][]models.CurrencyAmount, error) {
 	return nil, nil
 }
 func (m *mockExpenseRepo) GetGroupMemberBalances(ctx context.Context, groupID string) (map[string]map[string]float64, error) {
 	return m.balances, nil
-}
-func (m *mockExpenseRepo) GetGroupTotalSpend(ctx context.Context, groupID string) (float64, error) {
-	return 0, nil
 }
 func (m *mockExpenseRepo) GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error) {
 	return nil, nil

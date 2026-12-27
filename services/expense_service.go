@@ -94,6 +94,12 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		expense.Type = models.ExpenseTypeEqual
 	}
 
+	currency, err := resolveCurrency(ctx, s.groupRepo, expense.GroupID, expense.Currency)
+	if err != nil {
+		return nil, err
+	}
+	expense.Currency = currency
+
 	if len(expense.Payers) == 0 {
 		if expense.PaidByUserID == nil {
 			expense.PaidByUserID = &userID
@@ -112,7 +118,7 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		return nil, err
 	}
 
-	err := s.db.WithTx(ctx, func(q database.Querier) error {
+	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
 		if err := txRepo.Create(ctx, expense); err != nil {
 			return apperrors.DatabaseError("creating expense", err)
@@ -182,6 +188,14 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 
 	if expense.Type == "" {
 		expense.Type = existingExpense.Type
+	}
+
+	if expense.Currency == "" {
+		expense.Currency = existingExpense.Currency
+	}
+	expense.Currency, err = resolveCurrency(ctx, s.groupRepo, expense.GroupID, expense.Currency)
+	if err != nil {
+		return nil, err
 	}
 
 	if expense.DateISO.IsZero() {

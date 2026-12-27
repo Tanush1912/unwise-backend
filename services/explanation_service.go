@@ -93,6 +93,9 @@ func (s *explanationService) ExplainTransaction(ctx context.Context, transaction
 	}
 
 	for _, e := range allExpenses {
+		if e.Currency != expense.Currency {
+			continue
+		}
 		isTarget := e.ID == transactionID
 
 		for _, payer := range allPayers[e.ID] {

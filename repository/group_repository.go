@@ -175,19 +175,11 @@ func (r *groupRepository) UpdateAvatarURL(ctx context.Context, groupID string, a
 	return nil
 }
 
-// UpdateDefaultCurrency must run in a transaction. The group row is updated first: that
-// waits for expenses still being added, so the second statement can see and relabel them.
 func (r *groupRepository) UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error {
 	query := `UPDATE groups SET default_currency = $1, updated_at = NOW() WHERE id = $2`
-	if _, err := r.getQuerier().Exec(ctx, query, currency, groupID); err != nil {
+	_, err := r.getQuerier().Exec(ctx, query, currency, groupID)
+	if err != nil {
 		return fmt.Errorf("updating group default currency: %w", err)
-	}
-
-	// Amounts are relabelled, not converted. Cached explanations quote the old symbol.
-	query = `UPDATE expenses SET currency = $1::varchar, explanation = NULL
-	          WHERE group_id = $2 AND currency <> $1::varchar`
-	if _, err := r.getQuerier().Exec(ctx, query, currency, groupID); err != nil {
-		return fmt.Errorf("relabelling group expenses: %w", err)
 	}
 	return nil
 }
@@ -298,20 +290,6 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 	query := `
 		WITH user_groups AS (
 			SELECT group_id FROM group_members WHERE user_id = $1
-		),
-		payments AS (
-			SELECT e.group_id, p.user_id, SUM(p.amount_paid) as paid
-			FROM expense_payers p
-			JOIN expenses e ON p.expense_id = e.id
-			WHERE e.group_id IN (SELECT group_id FROM user_groups)
-			GROUP BY e.group_id, p.user_id
-		),
-		splits AS (
-			SELECT e.group_id, s.user_id, SUM(s.amount) as owed
-			FROM expense_splits s
-			JOIN expenses e ON s.expense_id = e.id
-			WHERE e.group_id IN (SELECT group_id FROM user_groups)
-			GROUP BY e.group_id, s.user_id
 		)
 		SELECT 
 			g.id as g_id, g.name as g_name, g.type as g_type, g.default_currency as g_default_currency, g.avatar_url as g_avatar_url,
@@ -319,13 +297,10 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 			u.id as u_id, COALESCE(u.email, '') as u_email, u.name as u_name, 
 			u.avatar_url as u_avatar_url, u.is_placeholder as u_is_placeholder,
 			u.claimed_by as u_claimed_by, u.claimed_at as u_claimed_at,
-			u.created_at as u_created_at, u.updated_at as u_updated_at,
-			COALESCE(p.paid, 0) - COALESCE(s.owed, 0) as u_balance
+			u.created_at as u_created_at, u.updated_at as u_updated_at
 		FROM groups g
 		JOIN group_members gm ON g.id = gm.group_id
 		JOIN users u ON gm.user_id = u.id
-		LEFT JOIN payments p ON g.id = p.group_id AND u.id = p.user_id
-		LEFT JOIN splits s ON g.id = s.group_id AND u.id = s.user_id
 		WHERE g.id IN (SELECT group_id FROM user_groups)
 		ORDER BY g.updated_at DESC, u.name ASC
 	`
@@ -345,13 +320,11 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 		var gCreatedAt, gUpdatedAt, uCreatedAt, uUpdatedAt time.Time
 		var uClaimedAt *time.Time
 		var uIsPlaceholder bool
-		var uBalance float64
 
 		if err := rows.Scan(
 			&gID, &gName, &gType, &gCurrency, &gAvatarURL, &gCreatedAt, &gUpdatedAt,
 			&uID, &uEmail, &uName, &uAvatarURL, &uIsPlaceholder,
 			&uClaimedBy, &uClaimedAt, &uCreatedAt, &uUpdatedAt,
-			&uBalance,
 		); err != nil {
 			return nil, fmt.Errorf("scanning detailed group: %w", err)
 		}
@@ -383,7 +356,6 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 			ClaimedAt:     uClaimedAt,
 			CreatedAt:     uCreatedAt,
 			UpdatedAt:     uUpdatedAt,
-			Balance:       uBalance,
 		})
 	}
 

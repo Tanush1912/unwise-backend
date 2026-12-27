@@ -68,8 +68,7 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 	}
 
 	for i := range groups {
-		balance := groupBalances[groups[i].ID]
-		groups[i].MyBalanceInGroup = math.Round(balance*RoundingFactor) / RoundingFactor
+		groups[i].Balances = groupBalances[groups[i].ID]
 	}
 
 	recentExpenses, err := s.expenseRepo.GetRecentTransactionsForUser(ctx, userID, RecentTransactionsLimit)

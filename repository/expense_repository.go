@@ -35,9 +35,8 @@ type ExpenseRepository interface {
 	DeleteReceiptItems(ctx context.Context, expenseID string) error
 	GetSplitsByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpenseSplit, error)
 	GetPayersByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpensePayer, error)
-	GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string]float64, error)
+	GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string][]models.CurrencyAmount, error)
 	GetGroupMemberBalances(ctx context.Context, groupID string) (map[string]map[string]float64, error)
-	GetGroupTotalSpend(ctx context.Context, groupID string) (float64, error)
 	GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error)
 	GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error)
 	TransferExpenses(ctx context.Context, fromUserID, toUserID string) error
@@ -180,14 +179,12 @@ func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense)
 		category = models.TransactionCategoryExpense
 	}
 
-	// Currency always comes from the group, so one group can never mix currencies.
-	// The row lock makes this wait for a currency change that is in progress.
 	query := `INSERT INTO expenses (id, group_id, paid_by_user_id, total_amount, currency, description,
 	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, created_at, updated_at, transaction_timestamp, date_only, time_only)
-	          VALUES ($1, $2::varchar, $3, $4, (SELECT default_currency FROM groups WHERE id = $2::varchar FOR SHARE), $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW(), $13, $14, $15)`
+	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW(), $14, $15, $16)`
 
 	_, err := r.getQuerier().Exec(ctx, query,
-		expense.ID, expense.GroupID, expense.PaidByUserID, expense.TotalAmount,
+		expense.ID, expense.GroupID, expense.PaidByUserID, expense.TotalAmount, expense.Currency,
 		expense.Description, expense.ReceiptImageURL, expense.Type, category,
 		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time,
 	)
@@ -198,15 +195,18 @@ func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense)
 }
 
 func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense) error {
+	// A cached explanation quotes the old amounts, so it is cleared.
 	query := `UPDATE expenses SET total_amount = $1, description = $2, 
 	          receipt_image_url = $3, type = $4, category = $5, 
-	          tax = $6, cgst = $7, sgst = $8, service_charge = $9, transaction_timestamp = $10, date_only = $11, time_only = $12, updated_at = NOW()
-	          WHERE id = $13`
+	          tax = $6, cgst = $7, sgst = $8, service_charge = $9, transaction_timestamp = $10, date_only = $11, time_only = $12, currency = $13,
+	          paid_by_user_id = $14, explanation = NULL, updated_at = NOW()
+	          WHERE id = $15`
 
 	_, err := r.getQuerier().Exec(ctx, query,
 		expense.TotalAmount, expense.Description, expense.ReceiptImageURL,
 		expense.Type, expense.Category,
-		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time, expense.ID,
+		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time,
+		expense.Currency, expense.PaidByUserID, expense.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("updating expense: %w", err)
@@ -677,31 +677,33 @@ func (r *expenseRepository) GetPayersByExpenseIDs(ctx context.Context, expenseID
 	return result, nil
 }
 
-func (r *expenseRepository) GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string]float64, error) {
+func (r *expenseRepository) GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string][]models.CurrencyAmount, error) {
 	if len(groupIDs) == 0 {
-		return make(map[string]float64), nil
+		return make(map[string][]models.CurrencyAmount), nil
 	}
 
 	query := `
 		WITH user_payments AS (
-			SELECT e.group_id, COALESCE(SUM(p.amount_paid), 0) as paid
+			SELECT e.group_id, e.currency, COALESCE(SUM(p.amount_paid), 0) as paid
 			FROM expenses e
 			JOIN expense_payers p ON e.id = p.expense_id
 			WHERE e.group_id = ANY($2) AND p.user_id = $1
-			GROUP BY e.group_id
+			GROUP BY e.group_id, e.currency
 		),
 		user_splits AS (
-			SELECT e.group_id, COALESCE(SUM(s.amount), 0) as owed
+			SELECT e.group_id, e.currency, COALESCE(SUM(s.amount), 0) as owed
 			FROM expenses e
 			JOIN expense_splits s ON e.id = s.expense_id
 			WHERE e.group_id = ANY($2) AND s.user_id = $1
-			GROUP BY e.group_id
+			GROUP BY e.group_id, e.currency
 		)
 		SELECT 
 			COALESCE(up.group_id, us.group_id) as group_id,
+			COALESCE(up.currency, us.currency) as currency,
 			COALESCE(up.paid, 0) - COALESCE(us.owed, 0) as balance
 		FROM user_payments up
-		FULL OUTER JOIN user_splits us ON up.group_id = us.group_id
+		FULL OUTER JOIN user_splits us ON up.group_id = us.group_id AND up.currency = us.currency
+		ORDER BY currency
 	`
 
 	rows, err := r.getQuerier().Query(ctx, query, userID, groupIDs)
@@ -710,14 +712,16 @@ func (r *expenseRepository) GetGroupBalancesByUserID(ctx context.Context, userID
 	}
 	defer rows.Close()
 
-	result := make(map[string]float64)
+	result := make(map[string][]models.CurrencyAmount)
 	for rows.Next() {
 		var groupID string
-		var balance float64
-		if err := rows.Scan(&groupID, &balance); err != nil {
+		var balance models.CurrencyAmount
+		if err := rows.Scan(&groupID, &balance.Currency, &balance.Amount); err != nil {
 			return nil, fmt.Errorf("scanning balance: %w", err)
 		}
-		result[groupID] = balance
+		if math.Abs(balance.Amount) > 0.01 {
+			result[groupID] = append(result[groupID], balance)
+		}
 	}
 	return result, nil
 }
@@ -989,13 +993,6 @@ func (r *expenseRepository) GetGroupMemberBalancesBatch(ctx context.Context, gro
 		result[groupID][userID] = balance
 	}
 	return result, nil
-}
-
-func (r *expenseRepository) GetGroupTotalSpend(ctx context.Context, groupID string) (float64, error) {
-	query := `SELECT COALESCE(SUM(total_amount), 0) FROM expenses WHERE group_id = $1 AND category = 'EXPENSE'`
-	var total float64
-	err := r.db.Pool.QueryRow(ctx, query, groupID).Scan(&total)
-	return total, err
 }
 
 func (r *expenseRepository) TransferExpenses(ctx context.Context, fromUserID, toUserID string) error {

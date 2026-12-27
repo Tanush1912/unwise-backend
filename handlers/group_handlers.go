@@ -48,7 +48,7 @@ func (h *Handlers) GetGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	groups, err := h.groupService.GetByUserIDWithBalances(r.Context(), userID)
+	groups, err := h.groupService.GetDetailedByUserID(r.Context(), userID)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -304,6 +304,7 @@ type SettleUpRequest struct {
 	PayerID    string  `json:"payer_id"`
 	ReceiverID string  `json:"receiver_id"`
 	Amount     float64 `json:"amount"`
+	Currency   string  `json:"currency"`
 }
 
 func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
@@ -337,7 +338,7 @@ func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	expense, err := h.groupService.CreateSettlement(r.Context(), groupID, userID, req.PayerID, req.ReceiverID, req.Amount)
+	expense, err := h.groupService.CreateSettlement(r.Context(), groupID, userID, req.PayerID, req.ReceiverID, req.Amount, req.Currency)
 	if err != nil {
 		handleError(w, err)
 		return

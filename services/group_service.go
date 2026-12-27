@@ -18,7 +18,7 @@ import (
 type GroupService interface {
 	GetByID(ctx context.Context, groupID, userID string) (*models.Group, error)
 	GetByUserID(ctx context.Context, userID string) ([]models.Group, error)
-	GetByUserIDWithBalances(ctx context.Context, userID string) ([]models.GroupWithBalances, error)
+	GetDetailedByUserID(ctx context.Context, userID string) ([]models.Group, error)
 	Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error)
 	Update(ctx context.Context, groupID, userID string, name string) (*models.Group, error)
 	UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error)
@@ -28,9 +28,7 @@ type GroupService interface {
 	AddPlaceholderMember(ctx context.Context, groupID, userID, name string) error
 	RemoveMember(ctx context.Context, groupID, userID, memberToRemoveID string) error
 	GetTransactions(ctx context.Context, groupID, userID string) ([]models.Transaction, error)
-	CreateRepayment(ctx context.Context, groupID, payerID, receiverID string, amount float64) (*models.Expense, error)
-	CreateSettlement(ctx context.Context, groupID, requesterID, fromUserID, toUserID string, amount float64) (*models.Expense, error)
-	GetBalances(ctx context.Context, groupID, userID string) (*models.GroupBalancesResponse, error)
+	CreateSettlement(ctx context.Context, groupID, requesterID, fromUserID, toUserID string, amount float64, currency string) (*models.Expense, error)
 	GetBalancesEdgeList(ctx context.Context, groupID, userID string) (*models.GroupBalancesEdgeResponse, error)
 }
 
@@ -69,36 +67,6 @@ func (s *groupService) GetByID(ctx context.Context, groupID, userID string) (*mo
 		return nil, apperrors.DatabaseError("getting group", err)
 	}
 
-	balances, err := s.calculateBalances(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("calculating balances", err)
-	}
-	group.Balances = balances
-
-	totalSpend, err := s.expenseRepo.GetGroupTotalSpend(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("getting total spend", err)
-	}
-	group.TotalSpend = math.Round(totalSpend*RoundingFactor) / RoundingFactor
-
-	hasDebts := false
-	for _, balance := range balances {
-		if math.Abs(balance.OwedAmount) > BalanceThreshold {
-			hasDebts = true
-			break
-		}
-	}
-	group.HasDebts = hasDebts
-
-	for i := range group.Members {
-		for _, balance := range balances {
-			if balance.UserID == group.Members[i].ID {
-				group.Members[i].Balance = balance.OwedAmount
-				break
-			}
-		}
-	}
-
 	return group, nil
 }
 
@@ -114,58 +82,12 @@ func (s *groupService) GetByUserID(ctx context.Context, userID string) ([]models
 	return groups, nil
 }
 
-func (s *groupService) GetByUserIDWithBalances(ctx context.Context, userID string) ([]models.GroupWithBalances, error) {
+func (s *groupService) GetDetailedByUserID(ctx context.Context, userID string) ([]models.Group, error) {
 	groups, err := s.groupRepo.GetGroupsDetailedByUserID(ctx, userID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting detailed groups", err)
 	}
-
-	result := make([]models.GroupWithBalances, 0, len(groups))
-	for _, group := range groups {
-		var currentUserIDBalance float64
-		membersWithBalance := make([]models.GroupMemberWithBalance, 0, len(group.Members))
-
-		for _, member := range group.Members {
-			roundedBalance := math.Round(member.Balance*RoundingFactor) / RoundingFactor
-			if member.ID == userID {
-				currentUserIDBalance = roundedBalance
-			}
-			membersWithBalance = append(membersWithBalance, models.GroupMemberWithBalance{
-				ID:        member.ID,
-				Name:      member.Name,
-				Email:     member.Email,
-				AvatarURL: member.AvatarURL,
-				Balance:   roundedBalance,
-			})
-		}
-
-		var state models.BalanceState
-		if currentUserIDBalance > BalanceThreshold {
-			state = models.BalanceStateOwed
-		} else if currentUserIDBalance < -BalanceThreshold {
-			state = models.BalanceStateOwes
-		} else {
-			state = models.BalanceStateSettled
-		}
-
-		result = append(result, models.GroupWithBalances{
-			ID:           group.ID,
-			Name:         group.Name,
-			Type:         group.Type,
-			CreatedAt:    group.CreatedAt,
-			UpdatedAt:    group.UpdatedAt,
-			Members:      membersWithBalance,
-			MemberCount:  group.MemberCount,
-			TotalBalance: math.Abs(currentUserIDBalance),
-			Summary: models.GroupSummary{
-				TotalNet: currentUserIDBalance,
-				State:    state,
-			},
-			DefaultCurrency: group.DefaultCurrency,
-		})
-	}
-
-	return result, nil
+	return groups, nil
 }
 
 func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error) {
@@ -264,10 +186,7 @@ func (s *groupService) UpdateDefaultCurrency(ctx context.Context, groupID, userI
 		return nil, apperrors.InvalidRequest("Unsupported currency.")
 	}
 
-	err := s.db.WithTx(ctx, func(q database.Querier) error {
-		return s.groupRepo.WithTx(q).UpdateDefaultCurrency(ctx, groupID, currency)
-	})
-	if err != nil {
+	if err := s.groupRepo.UpdateDefaultCurrency(ctx, groupID, currency); err != nil {
 		return nil, apperrors.DatabaseError("updating group default currency", err)
 	}
 
@@ -463,80 +382,6 @@ func (s *groupService) GetTransactions(ctx context.Context, groupID, userID stri
 	return enrichedTransactions, nil
 }
 
-func (s *groupService) CreateRepayment(ctx context.Context, groupID, payerID, receiverID string, amount float64) (*models.Expense, error) {
-	isMember, err := s.groupRepo.IsMember(ctx, groupID, payerID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("checking membership", err)
-	}
-	if !isMember {
-		return nil, apperrors.NotGroupMember()
-	}
-
-	isReceiverMember, err := s.groupRepo.IsMember(ctx, groupID, receiverID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("checking receiver membership", err)
-	}
-	if !isReceiverMember {
-		return nil, apperrors.NotGroupMember()
-	}
-
-	expenseID := uuid.New().String()
-	payerIDPtr := &payerID
-	expense := &models.Expense{
-		ID:           expenseID,
-		GroupID:      groupID,
-		PaidByUserID: payerIDPtr,
-		TotalAmount:  amount,
-		Description:  fmt.Sprintf("Repayment from %s to %s", payerID, receiverID),
-		Type:         models.ExpenseTypeEqual,
-		Category:     models.TransactionCategoryRepayment,
-		DateISO:      time.Now(),
-		Date:         time.Now().Format("2006-01-02"),
-		Time:         time.Now().Format("15:04"),
-		Payers: []models.ExpensePayer{
-			{
-				ID:         uuid.New().String(),
-				ExpenseID:  expenseID,
-				UserID:     payerID,
-				AmountPaid: amount,
-			},
-		},
-	}
-
-	err = s.db.WithTx(ctx, func(q database.Querier) error {
-		txRepo := s.expenseRepo.WithTx(q)
-		if err := txRepo.Create(ctx, expense); err != nil {
-			return apperrors.DatabaseError("creating repayment", err)
-		}
-
-		for i := range expense.Payers {
-			expense.Payers[i].ID = uuid.New().String()
-			expense.Payers[i].ExpenseID = expenseID
-			if err := txRepo.CreatePayer(ctx, &expense.Payers[i]); err != nil {
-				return apperrors.DatabaseError("creating repayment payer", err)
-			}
-		}
-
-		split := &models.ExpenseSplit{
-			ID:        uuid.New().String(),
-			ExpenseID: expenseID,
-			UserID:    receiverID,
-			Amount:    amount,
-		}
-
-		if err := txRepo.CreateSplit(ctx, split); err != nil {
-			return apperrors.DatabaseError("creating repayment split", err)
-		}
-		return nil
-	})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return s.expenseRepo.GetByID(ctx, expenseID)
-}
-
 func (s *groupService) calculateBalances(ctx context.Context, groupID string) ([]models.Balance, error) {
 	balancesByCurrency, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
 	if err != nil {
@@ -559,92 +404,14 @@ func (s *groupService) calculateBalances(ctx context.Context, groupID string) ([
 	return result, nil
 }
 
-func (s *groupService) GetBalances(ctx context.Context, groupID, userID string) (*models.GroupBalancesResponse, error) {
-	if err := s.requireMembership(ctx, groupID, userID); err != nil {
-		return nil, err
-	}
-
-	balancesByCurrency, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("getting group member balances", err)
-	}
-
-	settlements, err := s.settlementService.CalculateSettlements(ctx, groupID, userID)
-	if err != nil {
-		return nil, apperrors.InternalError(fmt.Errorf("calculating settlements: %w", err))
-	}
-
-	owesToMap := make(map[string][]models.OwesToEntry)
-	for _, s := range settlements {
-		owesToMap[s.FromUserID] = append(owesToMap[s.FromUserID], models.OwesToEntry{
-			UserID: s.ToUserID,
-			Amount: s.Amount,
-		})
-	}
-
-	userBalances := make([]models.UserBalance, 0)
-	for uID, currencyMap := range balancesByCurrency {
-		var totalBalance float64
-		for _, balance := range currencyMap {
-			totalBalance += balance
-		}
-		roundedBalance := math.Round(totalBalance*RoundingFactor) / RoundingFactor
-		owesTo := owesToMap[uID]
-		if len(owesTo) > 0 || math.Abs(roundedBalance) > BalanceThreshold {
-			userBalances = append(userBalances, models.UserBalance{
-				UserID:     uID,
-				NetBalance: roundedBalance,
-				OwesTo:     owesTo,
-			})
-		}
-	}
-
-	totalSpending, err := s.expenseRepo.GetGroupTotalSpend(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("getting group total spend", err)
-	}
-
-	return &models.GroupBalancesResponse{
-		TotalGroupSpending: math.Round(totalSpending*RoundingFactor) / RoundingFactor,
-		UserBalances:       userBalances,
-	}, nil
-}
-
 func (s *groupService) GetBalancesEdgeList(ctx context.Context, groupID, userID string) (*models.GroupBalancesEdgeResponse, error) {
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
 		return nil, err
 	}
 
-	balancesByCurrency, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("getting group member balances", err)
-	}
-
 	settlements, err := s.settlementService.CalculateSettlements(ctx, groupID, userID)
 	if err != nil {
 		return nil, apperrors.InternalError(fmt.Errorf("calculating settlements: %w", err))
-	}
-
-	var userNetBalance float64
-	if userCurrencies, ok := balancesByCurrency[userID]; ok {
-		for _, balance := range userCurrencies {
-			userNetBalance += balance
-		}
-	}
-	roundedBalance := math.Round(userNetBalance*RoundingFactor) / RoundingFactor
-
-	var state models.BalanceState
-	var totalOwedToUser, totalUserOwes float64
-	var countOwedToUser, countUserOwes int
-
-	if roundedBalance > BalanceThreshold {
-		state = models.BalanceStateOwed
-		totalOwedToUser = roundedBalance
-	} else if roundedBalance < -BalanceThreshold {
-		state = models.BalanceStateOwes
-		totalUserOwes = math.Abs(roundedBalance)
-	} else {
-		state = models.BalanceStateSettled
 	}
 
 	debts := make([]models.DebtEdge, 0)
@@ -675,27 +442,9 @@ func (s *groupService) GetBalancesEdgeList(ctx context.Context, groupID, userID 
 			Amount:   settlement.Amount,
 			Currency: settlement.Currency,
 		})
-
-		if settlement.FromUserID == userID {
-			countUserOwes++
-		}
-		if settlement.ToUserID == userID {
-			countOwedToUser++
-		}
 	}
 
-	return &models.GroupBalancesEdgeResponse{
-		Summary: models.BalanceSummary{
-			UserID:          userID,
-			TotalNet:        roundedBalance,
-			TotalOwedToUser: totalOwedToUser,
-			TotalUserOwes:   totalUserOwes,
-			CountOwedToUser: countOwedToUser,
-			CountUserOwes:   countUserOwes,
-			State:           state,
-		},
-		Debts: debts,
-	}, nil
+	return &models.GroupBalancesEdgeResponse{Debts: debts}, nil
 }
 
 func (s *groupService) getUserWithCache(ctx context.Context, userID string, cache map[string]*models.User) (*models.User, error) {
@@ -715,7 +464,7 @@ func (s *groupService) getUserWithCache(ctx context.Context, userID string, cach
 	return user, nil
 }
 
-func (s *groupService) CreateSettlement(ctx context.Context, groupID, requesterID, fromUserID, toUserID string, amount float64) (*models.Expense, error) {
+func (s *groupService) CreateSettlement(ctx context.Context, groupID, requesterID, fromUserID, toUserID string, amount float64, currency string) (*models.Expense, error) {
 	if amount <= 0 {
 		return nil, apperrors.InvalidAmount("Amount must be greater than zero.")
 	}
@@ -764,6 +513,11 @@ func (s *groupService) CreateSettlement(ctx context.Context, groupID, requesterI
 		return nil, apperrors.DatabaseError("getting to user", err)
 	}
 
+	currency, err = resolveCurrency(ctx, s.groupRepo, groupID, currency)
+	if err != nil {
+		return nil, err
+	}
+
 	expenseID := uuid.New().String()
 	fromUserIDPtr := &fromUserID
 	description := fmt.Sprintf("Payment from %s to %s", fromUser.Name, toUser.Name)
@@ -773,6 +527,7 @@ func (s *groupService) CreateSettlement(ctx context.Context, groupID, requesterI
 		GroupID:      groupID,
 		PaidByUserID: fromUserIDPtr,
 		TotalAmount:  amount,
+		Currency:     currency,
 		Description:  description,
 		Type:         models.ExpenseTypeEqual,
 		Category:     models.TransactionCategoryPayment,
