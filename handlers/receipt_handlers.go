@@ -62,6 +62,7 @@ func (h *Handlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 		"sgst":              result.SGST,
 		"service_charge":    result.ServiceCharge,
 		"total":             result.Total,
+		"currency":          result.Currency,
 	}
 
 	respondJSON(w, http.StatusOK, response)

@@ -305,6 +305,8 @@ type SettleUpRequest struct {
 	ReceiverID string  `json:"receiver_id"`
 	Amount     float64 `json:"amount"`
 	Currency   string  `json:"currency"`
+	// Several payments saved together. Used instead of the fields above.
+	Payments []models.Settlement `json:"payments"`
 }
 
 func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
@@ -325,26 +327,22 @@ func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := uuid.Parse(req.PayerID); err != nil {
-		handleError(w, apperrors.InvalidRequest("Invalid Payer ID format."))
-		return
-	}
-	if _, err := uuid.Parse(req.ReceiverID); err != nil {
-		handleError(w, apperrors.InvalidRequest("Invalid Receiver ID format."))
-		return
-	}
-	if req.Amount <= 0 {
-		handleError(w, apperrors.InvalidAmount("Amount must be greater than zero."))
-		return
+	payments := req.Payments
+	if len(payments) == 0 {
+		payments = []models.Settlement{{FromUserID: req.PayerID, ToUserID: req.ReceiverID, Amount: req.Amount, Currency: req.Currency}}
 	}
 
-	expense, err := h.groupService.CreateSettlement(r.Context(), groupID, userID, req.PayerID, req.ReceiverID, req.Amount, req.Currency)
+	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments)
 	if err != nil {
 		handleError(w, err)
 		return
 	}
 
-	respondJSON(w, http.StatusCreated, expense)
+	if len(req.Payments) == 0 {
+		respondJSON(w, http.StatusCreated, expenses[0])
+		return
+	}
+	respondJSON(w, http.StatusCreated, expenses)
 }
 
 func (h *Handlers) GetSettlements(w http.ResponseWriter, r *http.Request) {
@@ -382,7 +380,7 @@ func (h *Handlers) GetBalances(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	balances, err := h.groupService.GetBalancesEdgeList(r.Context(), groupID, userID)
+	balances, err := h.groupService.GetBalancesEdgeList(r.Context(), groupID, userID, strings.ToUpper(r.URL.Query().Get("convert_to")))
 	if err != nil {
 		handleError(w, err)
 		return

@@ -28,8 +28,8 @@ type GroupService interface {
 	AddPlaceholderMember(ctx context.Context, groupID, userID, name string) error
 	RemoveMember(ctx context.Context, groupID, userID, memberToRemoveID string) error
 	GetTransactions(ctx context.Context, groupID, userID string) ([]models.Transaction, error)
-	CreateSettlement(ctx context.Context, groupID, requesterID, fromUserID, toUserID string, amount float64, currency string) (*models.Expense, error)
-	GetBalancesEdgeList(ctx context.Context, groupID, userID string) (*models.GroupBalancesEdgeResponse, error)
+	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement) ([]models.Expense, error)
+	GetBalancesEdgeList(ctx context.Context, groupID, userID, convertTo string) (*models.GroupBalancesEdgeResponse, error)
 }
 
 type groupService struct {
@@ -37,15 +37,17 @@ type groupService struct {
 	userRepo          repository.UserRepository
 	expenseRepo       repository.ExpenseRepository
 	settlementService SettlementService
+	rateService       *RateService
 	db                *database.DB
 }
 
-func NewGroupService(groupRepo repository.GroupRepository, userRepo repository.UserRepository, expenseRepo repository.ExpenseRepository, settlementService SettlementService, db *database.DB) GroupService {
+func NewGroupService(groupRepo repository.GroupRepository, userRepo repository.UserRepository, expenseRepo repository.ExpenseRepository, settlementService SettlementService, rateService *RateService, db *database.DB) GroupService {
 	return &groupService{
 		groupRepo:         groupRepo,
 		userRepo:          userRepo,
 		expenseRepo:       expenseRepo,
 		settlementService: settlementService,
+		rateService:       rateService,
 		db:                db,
 	}
 }
@@ -404,7 +406,7 @@ func (s *groupService) calculateBalances(ctx context.Context, groupID string) ([
 	return result, nil
 }
 
-func (s *groupService) GetBalancesEdgeList(ctx context.Context, groupID, userID string) (*models.GroupBalancesEdgeResponse, error) {
+func (s *groupService) GetBalancesEdgeList(ctx context.Context, groupID, userID, convertTo string) (*models.GroupBalancesEdgeResponse, error) {
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
 		return nil, err
 	}
@@ -444,6 +446,16 @@ func (s *groupService) GetBalancesEdgeList(ctx context.Context, groupID, userID 
 		})
 	}
 
+	if convertTo != "" {
+		if _, ok := currencySymbols[convertTo]; !ok {
+			return nil, apperrors.InvalidRequest("Unsupported currency.")
+		}
+		debts, err = s.rateService.Simplify(ctx, debts, convertTo)
+		if err != nil {
+			return nil, apperrors.ExchangeRatesUnavailable(err)
+		}
+	}
+
 	return &models.GroupBalancesEdgeResponse{Debts: debts}, nil
 }
 
@@ -464,114 +476,75 @@ func (s *groupService) getUserWithCache(ctx context.Context, userID string, cach
 	return user, nil
 }
 
-func (s *groupService) CreateSettlement(ctx context.Context, groupID, requesterID, fromUserID, toUserID string, amount float64, currency string) (*models.Expense, error) {
-	if amount <= 0 {
-		return nil, apperrors.InvalidAmount("Amount must be greater than zero.")
-	}
-
-	isRequesterMember, err := s.groupRepo.IsMember(ctx, groupID, requesterID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("checking requester membership", err)
-	}
-	if !isRequesterMember {
-		return nil, apperrors.NotGroupMember()
-	}
-
-	isMember, err := s.groupRepo.IsMember(ctx, groupID, fromUserID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("checking from user membership", err)
-	}
-	if !isMember {
-		return nil, apperrors.Wrap(fmt.Errorf("from user is not a member"), apperrors.NotGroupMember())
-	}
-
-	isToMember, err := s.groupRepo.IsMember(ctx, groupID, toUserID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("checking to user membership", err)
-	}
-	if !isToMember {
-		return nil, apperrors.Wrap(fmt.Errorf("to user is not a member"), apperrors.NotGroupMember())
-	}
-
-	if fromUserID == toUserID {
-		return nil, apperrors.CannotSettleToSelf()
-	}
-
-	fromUser, err := s.userRepo.GetByID(ctx, fromUserID)
-	if err != nil {
-		if apperrors.IsNotFoundError(err) {
-			return nil, apperrors.UserNotFound()
-		}
-		return nil, apperrors.DatabaseError("getting from user", err)
-	}
-
-	toUser, err := s.userRepo.GetByID(ctx, toUserID)
-	if err != nil {
-		if apperrors.IsNotFoundError(err) {
-			return nil, apperrors.UserNotFound()
-		}
-		return nil, apperrors.DatabaseError("getting to user", err)
-	}
-
-	currency, err = resolveCurrency(ctx, s.groupRepo, groupID, currency)
-	if err != nil {
+// CreateSettlements records payments between members. They are saved together, so a debt
+// spread over several currencies is never left half settled.
+func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement) ([]models.Expense, error) {
+	if err := s.requireMembership(ctx, groupID, requesterID); err != nil {
 		return nil, err
 	}
+	members, err := s.groupRepo.GetMembers(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting group members", err)
+	}
+	names := make(map[string]string)
+	for _, member := range members {
+		names[member.ID] = member.Name
+	}
 
-	expenseID := uuid.New().String()
-	fromUserIDPtr := &fromUserID
-	description := fmt.Sprintf("Payment from %s to %s", fromUser.Name, toUser.Name)
+	now := time.Now()
+	expenses := make([]models.Expense, 0, len(payments))
+	for _, payment := range payments {
+		if payment.Amount <= 0 {
+			return nil, apperrors.InvalidAmount("Amount must be greater than zero.")
+		}
+		from, fromOK := names[payment.FromUserID]
+		to, toOK := names[payment.ToUserID]
+		if !fromOK || !toOK {
+			return nil, apperrors.NotGroupMember()
+		}
+		if payment.FromUserID == payment.ToUserID {
+			return nil, apperrors.CannotSettleToSelf()
+		}
+		currency, err := resolveCurrency(ctx, s.groupRepo, groupID, payment.Currency)
+		if err != nil {
+			return nil, err
+		}
 
-	expense := &models.Expense{
-		ID:           expenseID,
-		GroupID:      groupID,
-		PaidByUserID: fromUserIDPtr,
-		TotalAmount:  amount,
-		Currency:     currency,
-		Description:  description,
-		Type:         models.ExpenseTypeEqual,
-		Category:     models.TransactionCategoryPayment,
-		DateISO:      time.Now(),
-		Date:         time.Now().Format("2006-01-02"),
-		Time:         time.Now().Format("15:04"),
-		Payers: []models.ExpensePayer{
-			{
-				ID:         uuid.New().String(),
-				ExpenseID:  expenseID,
-				UserID:     fromUserID,
-				AmountPaid: amount,
-			},
-		},
+		id := uuid.New().String()
+		expenses = append(expenses, models.Expense{
+			ID:           id,
+			GroupID:      groupID,
+			PaidByUserID: &payment.FromUserID,
+			TotalAmount:  payment.Amount,
+			Currency:     currency,
+			Description:  fmt.Sprintf("Payment from %s to %s", from, to),
+			Type:         models.ExpenseTypeEqual,
+			Category:     models.TransactionCategoryPayment,
+			DateISO:      now,
+			Date:         now.Format("2006-01-02"),
+			Time:         now.Format("15:04"),
+			Payers:       []models.ExpensePayer{{ID: uuid.New().String(), ExpenseID: id, UserID: payment.FromUserID, AmountPaid: payment.Amount}},
+			Splits:       []models.ExpenseSplit{{ID: uuid.New().String(), ExpenseID: id, UserID: payment.ToUserID, Amount: payment.Amount}},
+		})
 	}
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
-		if err := txRepo.Create(ctx, expense); err != nil {
-			return apperrors.DatabaseError("creating payment transaction", err)
-		}
-
-		for i := range expense.Payers {
-			if err := txRepo.CreatePayer(ctx, &expense.Payers[i]); err != nil {
+		for i := range expenses {
+			if err := txRepo.Create(ctx, &expenses[i]); err != nil {
+				return apperrors.DatabaseError("creating payment transaction", err)
+			}
+			if err := txRepo.CreatePayer(ctx, &expenses[i].Payers[0]); err != nil {
 				return apperrors.DatabaseError("creating payment payer", err)
 			}
-		}
-
-		split := &models.ExpenseSplit{
-			ID:        uuid.New().String(),
-			ExpenseID: expenseID,
-			UserID:    toUserID,
-			Amount:    amount,
-		}
-
-		if err := txRepo.CreateSplit(ctx, split); err != nil {
-			return apperrors.DatabaseError("creating payment split", err)
+			if err := txRepo.CreateSplit(ctx, &expenses[i].Splits[0]); err != nil {
+				return apperrors.DatabaseError("creating payment split", err)
+			}
 		}
 		return nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
-
-	return s.expenseRepo.GetByID(ctx, expenseID)
+	return expenses, nil
 }

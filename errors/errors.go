@@ -331,6 +331,15 @@ func AIServiceError(err error) *AppError {
 	}
 }
 
+func ExchangeRatesUnavailable(err error) *AppError {
+	return &AppError{
+		Type:    ErrorTypeServiceUnavailable,
+		Code:    CodeInternalError,
+		Message: "Exchange rates are unavailable right now. Please try again later.",
+		Err:     err,
+	}
+}
+
 func InternalError(err error) *AppError {
 	return &AppError{
 		Type:    ErrorTypeInternal,

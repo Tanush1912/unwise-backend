@@ -52,13 +52,15 @@ Return ONLY valid JSON in this format:
   "sgst": number,
   "service_charge": number,
   "total": number,
-  "prices_include_tax": boolean
+  "prices_include_tax": boolean,
+  "currency": "string"
 }
 
 Rules:
 - "tax" should be the sum of all taxes (CGST + SGST + CESS, etc.) if listed separately.
 - If any field is not on the receipt, set its value to 0.
 - "prices_include_tax" is REQUIRED - analyze the receipt carefully to determine this.
+- "currency" is the ISO 4217 code of the receipt, such as "THB". Use the symbol, language, address and tax names. If it is still unclear, set it to "".
 - Do not include markdown formatting, code blocks, or additional text. Only return raw JSON.`
 
 	prompt := genai.Text(systemPrompt)
@@ -92,6 +94,10 @@ Rules:
 	var result models.ReceiptParseResult
 	if err := json.Unmarshal([]byte(text), &result); err != nil {
 		return nil, fmt.Errorf("parsing gemini response: %w", err)
+	}
+	result.Currency = normalizeCurrency(result.Currency)
+	if _, ok := currencySymbols[result.Currency]; !ok {
+		result.Currency = ""
 	}
 	return &result, nil
 }

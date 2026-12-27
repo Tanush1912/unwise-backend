@@ -149,6 +149,8 @@ type DebtEdge struct {
 	ToUser   UserInfo `json:"to_user"`
 	Amount   float64  `json:"amount"`
 	Currency string   `json:"currency"`
+	// Set on debts converted into one currency: the exact debts behind the estimate.
+	Parts []Settlement `json:"parts,omitempty"`
 }
 
 type UserInfo struct {
@@ -177,6 +179,7 @@ type ReceiptParseResult struct {
 	ServiceCharge    float64           `json:"service_charge"`
 	Total            float64           `json:"total"`
 	PricesIncludeTax bool              `json:"prices_include_tax"`
+	Currency         string            `json:"currency"`
 }
 
 type ReceiptItemData struct {

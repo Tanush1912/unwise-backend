@@ -3,7 +3,9 @@ package services
 import (
 	"container/heap"
 	"context"
+	"maps"
 	"math"
+	"slices"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
@@ -72,8 +74,8 @@ func (s *settlementService) CalculateSettlements(ctx context.Context, groupID, u
 
 	var allSettlements []models.Settlement
 
-	for currency, userBalances := range currencyBalances {
-		settlements := s.calculateSettlementsForCurrency(userBalances, currency)
+	for _, currency := range slices.Sorted(maps.Keys(currencyBalances)) {
+		settlements := s.calculateSettlementsForCurrency(currencyBalances[currency], currency)
 		allSettlements = append(allSettlements, settlements...)
 	}
 
