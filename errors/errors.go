@@ -347,6 +347,14 @@ func ExpenseChanged() *AppError {
 	}
 }
 
+func PageOutdated() *AppError {
+	return &AppError{
+		Type:    ErrorTypeConflict,
+		Code:    CodeInvalidRequest,
+		Message: "Unwise was updated. Reload the page and try again.",
+	}
+}
+
 func ExchangeRatesUnavailable(err error) *AppError {
 	return &AppError{
 		Type:    ErrorTypeServiceUnavailable,

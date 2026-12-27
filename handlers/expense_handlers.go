@@ -226,6 +226,13 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Pages opened before versions existed also split edited expenses wrongly, so they have to
+	// be reloaded.
+	if req.Version.IsZero() {
+		handleError(w, apperrors.PageOutdated())
+		return
+	}
+
 	if req.TotalAmount <= 0 {
 		handleError(w, apperrors.InvalidAmount("Total amount must be greater than zero."))
 		return

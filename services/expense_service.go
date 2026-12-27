@@ -221,9 +221,6 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 		expense.Time = existingExpense.Time
 	}
 
-	if expense.ReceiptImageURL == nil {
-		expense.ReceiptImageURL = existingExpense.ReceiptImageURL
-	}
 	if len(expense.ReceiptItems) == 0 && expense.Type == models.ExpenseTypeItemized {
 		expense.ReceiptItems = existingExpense.ReceiptItems
 	}
