@@ -148,6 +148,12 @@ func (m *mockGroupRepo) ShowStory(ctx context.Context, groupID, from, to string)
 func (m *mockGroupRepo) SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error {
 	return nil
 }
+func (m *mockGroupRepo) GetCouples(ctx context.Context, groupIDs []string) (map[string][][]string, error) {
+	return nil, nil
+}
+func (m *mockGroupRepo) SetCouples(ctx context.Context, groupID string, couples [][]string) error {
+	return nil
+}
 func (m *mockGroupRepo) GetBudget(ctx context.Context, groupID string) (*models.Budget, error) {
 	return nil, nil
 }

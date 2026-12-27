@@ -67,11 +67,15 @@ func (s *WrappedService) GetOffer(ctx context.Context, groupID, userID string) (
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting transactions", err)
 	}
+	couples, err := loadCouples(ctx, s.groupRepo, groupID)
+	if err != nil {
+		return nil, err
+	}
 	isOver, answeredAt, err := s.groupRepo.GetTripAnswer(ctx, groupID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting trip answer", err)
 	}
-	wrapped.Offer, wrapped.OfferKey = wrappedOffer(billsBetween(transactions, "", ""), isSettled(transactions), isOver, answeredAt, time.Now()), wrapped.To
+	wrapped.Offer, wrapped.OfferKey = wrappedOffer(billsBetween(transactions, "", ""), isSettled(transactions, couples), isOver, answeredAt, time.Now()), wrapped.To
 	return wrapped, nil
 }
 
@@ -166,14 +170,14 @@ func (s *WrappedService) AnswerTrip(ctx context.Context, groupID, userID string,
 	return nil
 }
 
-func isSettled(transactions []models.Transaction) bool {
+func isSettled(transactions []models.Transaction, couples couples) bool {
 	balances := make(map[[2]string]float64)
 	for _, t := range transactions {
 		for _, payer := range t.Payers {
-			balances[[2]string{payer.UserID, t.Currency}] += payer.AmountPaid
+			balances[[2]string{couples.standIn(payer.UserID, ""), t.Currency}] += payer.AmountPaid
 		}
 		for _, split := range t.Splits {
-			balances[[2]string{split.UserID, t.Currency}] -= split.Amount
+			balances[[2]string{couples.standIn(split.UserID, ""), t.Currency}] -= split.Amount
 		}
 	}
 	for _, balance := range balances {

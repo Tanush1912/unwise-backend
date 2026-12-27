@@ -3,7 +3,9 @@ package services
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
@@ -40,12 +42,6 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 		return nil, apperrors.InternalError(fmt.Errorf("ensuring user exists: %w", err))
 	}
 
-	totalBalances, oweBalances, owedBalances, err := s.expenseRepo.GetUserTotalBalance(ctx, userID)
-	if err != nil {
-		zap.L().Error("Failed to get user total balance", zap.String("user_id", userID), zap.Error(err))
-		return nil, apperrors.DatabaseError("getting user total balance", err)
-	}
-
 	groups, err := s.groupRepo.GetGroupsWithLastActivity(ctx, userID)
 	if err != nil {
 		zap.L().Error("Failed to get groups with last activity", zap.String("user_id", userID), zap.Error(err))
@@ -62,6 +58,11 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 		zap.L().Error("Failed to get group balances", zap.String("user_id", userID), zap.Error(err))
 		return nil, apperrors.DatabaseError("getting group balances", err)
 	}
+
+	if err := s.addPartners(ctx, userID, groupIDs, groupBalances); err != nil {
+		return nil, err
+	}
+	totalBalances, oweBalances, owedBalances := totalsOf(groupBalances)
 
 	if groups == nil {
 		groups = []models.DashboardGroup{}
@@ -201,4 +202,54 @@ func (s *dashboardService) generateActionTextOptimized(expense models.Expense, u
 	default:
 		return expense.Description
 	}
+}
+
+// addPartners shows what a couple owes together in the groups where the user settles with someone.
+func (s *dashboardService) addPartners(ctx context.Context, userID string, groupIDs []string, balances map[string][]models.CurrencyAmount) error {
+	pairs, err := s.groupRepo.GetCouples(ctx, groupIDs)
+	if err != nil {
+		return apperrors.DatabaseError("getting couples", err)
+	}
+	for groupID, pair := range pairs {
+		if couples(pair).partnerOf(userID) == "" {
+			continue
+		}
+		members, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
+		if err != nil {
+			return apperrors.DatabaseError("getting group member balances", err)
+		}
+		balances[groupID] = nil
+		together := couples(pair).combine(members, userID)[userID]
+		for _, currency := range slices.Sorted(maps.Keys(together)) {
+			if math.Abs(together[currency]) >= BalanceThreshold {
+				balances[groupID] = append(balances[groupID], models.CurrencyAmount{Currency: currency, Amount: together[currency]})
+			}
+		}
+	}
+	return nil
+}
+
+// totalsOf adds up the groups per currency: everything, what is owed, and what others owe.
+func totalsOf(groups map[string][]models.CurrencyAmount) (total, owe, owed []models.CurrencyAmount) {
+	sums := map[string][3]float64{}
+	for _, balances := range groups {
+		for _, b := range balances {
+			sum := sums[b.Currency]
+			sum[0] += b.Amount
+			if b.Amount < 0 {
+				sum[1] -= b.Amount
+			} else {
+				sum[2] += b.Amount
+			}
+			sums[b.Currency] = sum
+		}
+	}
+	for _, currency := range slices.Sorted(maps.Keys(sums)) {
+		for i, list := range []*[]models.CurrencyAmount{&total, &owe, &owed} {
+			if math.Abs(sums[currency][i]) >= BalanceThreshold {
+				*list = append(*list, models.CurrencyAmount{Currency: currency, Amount: sums[currency][i]})
+			}
+		}
+	}
+	return total, owe, owed
 }

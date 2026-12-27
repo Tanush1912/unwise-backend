@@ -50,6 +50,8 @@ type Group struct {
 	Members         []User    `json:"members,omitempty"`
 	// Only filled in when a single group is loaded.
 	DefaultSplit *DefaultSplit `json:"default_split,omitempty"`
+	// Couples are pairs of members who settle together.
+	Couples [][]string `json:"couples,omitempty"`
 }
 
 // DefaultSplit is how new bills in a group are split unless someone changes it. It stops applying
@@ -524,6 +526,7 @@ type SharedGroup struct {
 	// Suggestions are still waiting for a member to accept them.
 	Suggestions []Suggestion `json:"suggestions"`
 	HasOpenTab  bool         `json:"has_open_tab"`
+	Couples     [][]string   `json:"couples"`
 }
 
 type SharedMember struct {

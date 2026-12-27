@@ -443,6 +443,24 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// SetCouple makes two members settle together, or separates them.
+func (h *Handlers) SetCouple(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	var req struct {
+		Members    [2]string `json:"members"`
+		IsTogether bool      `json:"is_together"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		handleError(w, apperrors.InvalidRequest("Invalid request body. Please provide valid JSON."))
+		return
+	}
+	respond(w, success, h.groupService.SetCouple(r.Context(), chi.URLParam(r, "groupID"), userID, req.Members[0], req.Members[1], req.IsTogether))
+}
+
 func (h *Handlers) SetDefaultSplit(w http.ResponseWriter, r *http.Request) {
 	userID, err := getUserID(r)
 	if err != nil {

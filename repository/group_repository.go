@@ -7,6 +7,8 @@ import (
 
 	"unwise-backend/database"
 	"unwise-backend/models"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type GroupRepository interface {
@@ -18,6 +20,8 @@ type GroupRepository interface {
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
 	SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error
+	GetCouples(ctx context.Context, groupIDs []string) (map[string][][]string, error)
+	SetCouples(ctx context.Context, groupID string, couples [][]string) error
 	GetBudget(ctx context.Context, groupID string) (*models.Budget, error)
 	SetBudget(ctx context.Context, groupID string, budget *models.Budget) error
 	GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error)
@@ -244,6 +248,7 @@ func (r *groupRepository) RemoveMember(ctx context.Context, groupID, userID stri
 		return fmt.Errorf("locking tab: %w", err)
 	}
 	queries := []string{
+		`UPDATE groups SET couples = COALESCE((SELECT jsonb_agg(pair) FROM jsonb_array_elements(couples) pair WHERE NOT pair ? $2), '[]') WHERE id = $1`,
 		`UPDATE tab_taps SET removed_by = 'left:' || id, removed_at = NOW()
 		 WHERE user_id = $2 AND removed_by IS NULL AND tab_id IN (SELECT id FROM tabs WHERE group_id = $1 AND closed_at IS NULL)`,
 		`DELETE FROM group_members WHERE group_id = $1 AND user_id = $2`,
@@ -305,6 +310,40 @@ func (r *groupRepository) SetDefaultSplit(ctx context.Context, groupID string, s
 	query := `UPDATE groups SET default_split = $1 WHERE id = $2`
 	if _, err := r.getQuerier().Exec(ctx, query, split, groupID); err != nil {
 		return fmt.Errorf("setting default split: %w", err)
+	}
+	return nil
+}
+
+// GetCouples only has an entry for groups with couples.
+func (r *groupRepository) GetCouples(ctx context.Context, groupIDs []string) (map[string][][]string, error) {
+	rows, err := r.getQuerier().Query(ctx, `SELECT id, couples FROM groups WHERE id = ANY($1) AND couples <> '[]'`, groupIDs)
+	if err != nil {
+		return nil, fmt.Errorf("getting couples: %w", err)
+	}
+	couples := map[string][][]string{}
+	var id string
+	var pairs [][]string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &pairs}, func() error {
+		for _, pair := range pairs {
+			// Someone who joined as their partner's guest is not a couple any more.
+			if len(pair) == 2 && pair[0] != pair[1] {
+				couples[id] = append(couples[id], pair)
+			}
+		}
+		pairs = nil
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("reading couples: %w", err)
+	}
+	return couples, nil
+}
+
+func (r *groupRepository) SetCouples(ctx context.Context, groupID string, couples [][]string) error {
+	if couples == nil {
+		couples = [][]string{}
+	}
+	if _, err := r.getQuerier().Exec(ctx, `UPDATE groups SET couples = $1 WHERE id = $2`, couples, groupID); err != nil {
+		return fmt.Errorf("saving couples: %w", err)
 	}
 	return nil
 }

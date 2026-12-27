@@ -118,8 +118,26 @@ func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.Sha
 		}
 		return models.UserInfo{ID: id, Name: "Someone who left"}
 	}
-	for _, debt := range settlementsFor(balances) {
-		shared.Debts = append(shared.Debts, models.DebtEdge{FromUser: person(debt.FromUserID), ToUser: person(debt.ToUserID), Amount: debt.Amount, Currency: debt.Currency})
+	couples, err := loadCouples(ctx, s.groupRepo, groupID)
+	if err != nil {
+		return nil, err
+	}
+	couplesByID := map[string]models.UserInfo{}
+	shared.Couples = append([][]string{}, couples...)
+	for id, info := range people {
+		if partner, ok := people[couples.partnerOf(id)]; ok {
+			info.Name = coupleName(info.Name, partner.Name)
+			couplesByID[id] = info
+		}
+	}
+	debtor := func(id string) models.UserInfo {
+		if info, ok := couplesByID[id]; ok {
+			return info
+		}
+		return person(id)
+	}
+	for _, debt := range settlementsFor(couples.combine(balances, "")) {
+		shared.Debts = append(shared.Debts, models.DebtEdge{FromUser: debtor(debt.FromUserID), ToUser: debtor(debt.ToUserID), Amount: debt.Amount, Currency: debt.Currency})
 	}
 	for _, t := range transactions {
 		bill := models.SharedBill{

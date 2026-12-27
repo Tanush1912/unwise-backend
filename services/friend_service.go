@@ -119,7 +119,19 @@ func (s *friendService) GetFriendsWithBalances(ctx context.Context, userID strin
 			continue
 		}
 
+		couples, err := loadCouples(ctx, s.groupRepo, group.ID)
+		if err != nil {
+			return nil, err
+		}
+		// A couple appears as one of the two. If only the other one is a friend, it is about them.
+		friendOf := func(id string) string {
+			if partner := couples.partnerOf(id); id != userID && !friendSet[id] && friendSet[partner] {
+				return partner
+			}
+			return id
+		}
 		for _, settlement := range settlements {
+			settlement.FromUserID, settlement.ToUserID = friendOf(settlement.FromUserID), friendOf(settlement.ToUserID)
 			if settlement.ToUserID == userID && friendSet[settlement.FromUserID] {
 				friendID := settlement.FromUserID
 				if pairwiseBalances[friendID] == nil {
