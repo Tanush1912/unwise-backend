@@ -71,7 +71,11 @@ func (s *receiptService) ParseReceipt(ctx context.Context, imageData io.Reader) 
 		// Go cannot detect HEIC, and Gemini rejects application/octet-stream.
 		mimeType = "image/jpeg"
 	}
-	var result models.ReceiptParseResult
+	var result struct {
+		models.ReceiptParseResult
+		// Replaces the list above: a position is sometimes written as 1.0, which is not an int.
+		Adjustments []scannedAdjustment `json:"adjustments"`
+	}
 	if err := s.gemini.generate(ctx, GeminiModel, &result, genai.NewPartFromText(receiptPrompt), genai.NewPartFromBytes(imageBytes, mimeType)); err != nil {
 		log.Printf("[ReceiptService.ParseReceipt] Gemini API call failed: %v", err)
 		return nil, err
@@ -80,22 +84,34 @@ func (s *receiptService) ParseReceipt(ctx context.Context, imageData io.Reader) 
 	if _, ok := currencySymbols[result.Currency]; !ok {
 		result.Currency = ""
 	}
-	result.Adjustments = cleanAdjustments(result.Adjustments, len(result.Items))
-	return &result, nil
+	receipt := result.ReceiptParseResult
+	receipt.Adjustments = cleanAdjustments(result.Adjustments, len(result.Items))
+	return &receipt, nil
+}
+
+type scannedAdjustment struct {
+	Kind   string    `json:"kind"`
+	Name   string    `json:"name"`
+	Amount float64   `json:"amount"`
+	Items  []float64 `json:"items"`
 }
 
 // cleanAdjustments keeps what can be used from a scan.
-func cleanAdjustments(scanned []models.Adjustment, items int) []models.Adjustment {
+func cleanAdjustments(scanned []scannedAdjustment, items int) []models.Adjustment {
 	adjustments := []models.Adjustment{}
-	for _, a := range scanned {
-		a.Amount, a.Percent = math.Abs(a.Amount), nil
+	for _, found := range scanned {
+		a := models.Adjustment{Kind: found.Kind, Name: found.Name, Amount: math.Abs(found.Amount)}
 		if a.Amount == 0 || len(adjustments) == maxAdjustments || a.Kind != "discount" && a.Kind != "charge" && a.Kind != "tax" {
 			continue
 		}
-		a.Items = slices.DeleteFunc(a.Items, func(i int) bool { return i < 0 || i >= items })
+		for _, position := range found.Items {
+			if i := int(position); i >= 0 && i < items {
+				a.Items = append(a.Items, i)
+			}
+		}
 		slices.Sort(a.Items)
 		a.Items = slices.Compact(a.Items)
-		if len(a.Items) == 0 || len(a.Items) == items {
+		if len(a.Items) == items {
 			a.Items = nil
 		}
 		if name := []rune(a.Name); len(name) > MaxDescriptionLength {

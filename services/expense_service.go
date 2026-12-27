@@ -81,10 +81,11 @@ func (s *expenseService) GetByGroupID(ctx context.Context, groupID, userID strin
 }
 
 func (s *expenseService) Create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error) {
-	return s.create(ctx, userID, expense, splits, "added")
+	return s.create(ctx, userID, expense, splits, "added", nil)
 }
 
-func (s *expenseService) create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit, action string) (*models.Expense, error) {
+// create accepts people who have left when they were on the expense before.
+func (s *expenseService) create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit, action string, before *models.Expense) (*models.Expense, error) {
 	if err := RequireGroupMembership(ctx, s.groupRepo, expense.GroupID, userID); err != nil {
 		return nil, err
 	}
@@ -155,7 +156,7 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 		if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
 			return apperrors.DatabaseError("locking group", err)
 		}
-		if err := checkParticipants(ctx, groupRepo, expense, splits, nil); err != nil {
+		if err := checkParticipants(ctx, groupRepo, expense, splits, before); err != nil {
 			return err
 		}
 		// Together with the expense, so a tab can never stay open after it has been paid.
@@ -257,6 +258,10 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 		expense.Time = existingExpense.Time
 	}
 
+	// Pages from before discounts and taxes had their own items would silently drop them.
+	if expense.Type == models.ExpenseTypeItemized && len(expense.ReceiptItems) > 0 && expense.Adjustments == nil && len(existingExpense.Adjustments) > 0 {
+		return nil, apperrors.PageOutdated()
+	}
 	if len(expense.ReceiptItems) == 0 && expense.Type == models.ExpenseTypeItemized {
 		expense.ReceiptItems, expense.Adjustments = existingExpense.ReceiptItems, existingExpense.Adjustments
 	}

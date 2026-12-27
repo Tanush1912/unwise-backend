@@ -151,21 +151,46 @@ func (s *expenseService) Restore(ctx context.Context, expenseID, userID string) 
 		DateISO: v.DateISO, Date: v.Date, Time: v.Time, Type: v.Type, Category: v.Category, ReceiptImageURL: v.ReceiptImageURL,
 		Tax: v.Tax, CGST: v.CGST, SGST: v.SGST, ServiceCharge: v.ServiceCharge, Adjustments: v.Adjustments,
 	}
-	for _, p := range v.Payers {
+	for _, p := range mergeShares(v.Payers) {
 		expense.Payers = append(expense.Payers, models.ExpensePayer{UserID: p.UserID, AmountPaid: p.Amount})
 	}
 	splits := []models.ExpenseSplit{}
-	for _, share := range v.Splits {
+	for _, share := range mergeShares(v.Splits) {
 		splits = append(splits, models.ExpenseSplit{UserID: share.UserID, Amount: share.Amount, Percentage: share.Percentage, Shares: share.Shares})
 	}
 	for _, item := range v.Items {
 		restored := models.ReceiptItem{Name: item.Name, Price: item.Price}
-		for _, id := range item.People {
+		for _, id := range slices.Compact(slices.Sorted(slices.Values(item.People))) {
 			restored.Assignments = append(restored.Assignments, models.ReceiptItemAssignment{UserID: id})
 		}
 		expense.ReceiptItems = append(expense.ReceiptItems, restored)
 	}
-	return s.create(ctx, userID, expense, splits, "restored")
+	// Everyone who was on it can be on it again, even if they have left since.
+	before := *expense
+	before.Splits = splits
+	return s.create(ctx, userID, expense, splits, "restored", &before)
+}
+
+// mergeShares adds up the shares of someone who took over the place of a guest on the same bill.
+func mergeShares(shares []models.VersionShare) []models.VersionShare {
+	add := func(a, b *float64) *float64 {
+		if a == nil || b == nil {
+			return cmp.Or(a, b)
+		}
+		sum := *a + *b
+		return &sum
+	}
+	merged := []models.VersionShare{}
+	for _, share := range shares {
+		i := slices.IndexFunc(merged, func(m models.VersionShare) bool { return m.UserID == share.UserID })
+		if i < 0 {
+			merged = append(merged, share)
+			continue
+		}
+		merged[i].Amount += share.Amount
+		merged[i].Percentage, merged[i].Shares = add(merged[i].Percentage, share.Percentage), add(merged[i].Shares, share.Shares)
+	}
+	return merged
 }
 
 func (s *expenseService) deleteAndRecord(ctx context.Context, q database.Querier, expense *models.Expense, userID string) error {

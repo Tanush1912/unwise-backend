@@ -208,6 +208,13 @@ func (r *groupRepository) Lock(ctx context.Context, id string) error {
 }
 
 func (r *groupRepository) Delete(ctx context.Context, id string) error {
+	// Messages outlive a deleted expense, so that it can be put back, but not its group.
+	if _, err := r.getQuerier().Exec(ctx, `
+		DELETE FROM comments WHERE expense_id IN (
+			SELECT id FROM expenses WHERE group_id = $1 UNION SELECT expense_id FROM expense_history WHERE group_id = $1
+		)`, id); err != nil {
+		return fmt.Errorf("deleting messages: %w", err)
+	}
 	query := `DELETE FROM groups WHERE id = $1`
 
 	_, err := r.getQuerier().Exec(ctx, query, id)
