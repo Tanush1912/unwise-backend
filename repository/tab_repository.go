@@ -55,7 +55,7 @@ func (r *TabRepository) FavouriteTiles(ctx context.Context, groupID string, most
 	rows, err := r.db.Pool.Query(ctx, `
 		SELECT MIN(t.name), MIN(t.emoji), MIN(t.kind) FROM tabs b
 		JOIN tab_tiles t ON t.tab_id = b.id JOIN tab_taps p ON p.tile_id = t.id
-		WHERE b.group_id = $1 AND b.closed_at IS NOT NULL
+		WHERE b.group_id = $1 AND b.closed_at IS NOT NULL AND p.removed_by IS NULL
 		GROUP BY LOWER(t.name) ORDER BY COUNT(*) DESC, LOWER(t.name) LIMIT $2`, groupID, most)
 	if err != nil {
 		return nil, fmt.Errorf("getting favourite tiles: %w", err)
@@ -75,7 +75,7 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 		SELECT t.id, t.name, t.emoji, t.kind, COALESCE(c.counts, '{}') FROM tab_tiles t
 		LEFT JOIN (
 			SELECT tile_id, jsonb_object_agg(user_id, n) counts
-			FROM (SELECT tile_id, user_id, COUNT(*) n FROM tab_taps WHERE tab_id = $1 GROUP BY tile_id, user_id) x GROUP BY tile_id
+			FROM (SELECT tile_id, user_id, COUNT(*) n FROM tab_taps WHERE tab_id = $1 AND removed_by IS NULL GROUP BY tile_id, user_id) x GROUP BY tile_id
 		) c ON c.tile_id = t.id
 		WHERE t.tab_id = $1 ORDER BY t.created_at, t.id`, id)
 	if err != nil {
@@ -84,12 +84,21 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 	if tab.Tiles, err = pgx.CollectRows(rows, pgx.RowToStructByPos[models.TabTile]); err != nil {
 		return nil, fmt.Errorf("reading tiles: %w", err)
 	}
-	rows, err = r.db.Pool.Query(ctx, `SELECT id, tile_id, user_id FROM tab_taps WHERE tab_id = $1 ORDER BY created_at DESC LIMIT $2`, id, latest)
+	rows, err = r.db.Pool.Query(ctx, `SELECT id, tile_id, user_id FROM tab_taps WHERE tab_id = $1 AND removed_by IS NULL ORDER BY created_at DESC LIMIT $2`, id, latest)
 	if err != nil {
 		return nil, fmt.Errorf("getting taps: %w", err)
 	}
 	if tab.Latest, err = pgx.CollectRows(rows, pgx.RowToStructByPos[models.TabTap]); err != nil {
 		return nil, fmt.Errorf("reading taps: %w", err)
+	}
+	rows, err = r.db.Pool.Query(ctx, `
+		SELECT DISTINCT split_part(id, ':', 1) FROM tab_taps WHERE tab_id = $1 AND created_at > NOW() - INTERVAL '3 minutes'
+		UNION SELECT DISTINCT split_part(removed_by, ':', 1) FROM tab_taps WHERE tab_id = $1 AND removed_at > NOW() - INTERVAL '3 minutes'`, id)
+	if err != nil {
+		return nil, fmt.Errorf("getting recent changes: %w", err)
+	}
+	if tab.Recent, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, fmt.Errorf("reading recent changes: %w", err)
 	}
 	return tab, nil
 }
@@ -106,11 +115,13 @@ func (r *TabRepository) AddTile(ctx context.Context, tabID string, tile models.T
 }
 
 // Tap adds one of the tile for each person. The IDs are made from the given one, so repeating a
-// request changes nothing. It reports false when the tab is full or the tile is not on it.
+// request changes nothing. It reports false when the tab is full or closed, or the tile is not on it.
+// The lock waits for an expense that is closing the tab, so no tap can slip in unseen.
 func (r *TabRepository) Tap(ctx context.Context, tabID, id, tileID string, userIDs []string, most int) (bool, error) {
 	tag, err := r.db.Pool.Exec(ctx, `
+		WITH open_tab AS (SELECT 1 FROM tabs WHERE id = $2::varchar AND closed_at IS NULL FOR SHARE)
 		INSERT INTO tab_taps (id, tab_id, tile_id, user_id)
-		SELECT $1::varchar || ':' || u, $2::varchar, $3::varchar, u FROM unnest($4::varchar[]) u
+		SELECT $1::varchar || ':' || u, $2::varchar, $3::varchar, u FROM unnest($4::varchar[]) u, open_tab
 		WHERE EXISTS (SELECT 1 FROM tab_tiles WHERE id = $3::varchar AND tab_id = $2::varchar)
 		  AND (SELECT COUNT(*) FROM tab_taps WHERE tab_id = $2::varchar) < $5
 		ON CONFLICT (id) DO UPDATE SET user_id = tab_taps.user_id`, id, tabID, tileID, userIDs, most)
@@ -120,17 +131,24 @@ func (r *TabRepository) Tap(ctx context.Context, tabID, id, tileID string, userI
 	return tag.RowsAffected() > 0, nil
 }
 
-// Untap takes back the last one of the tile for each person.
-func (r *TabRepository) Untap(ctx context.Context, tabID, tileID string, userIDs []string) error {
-	_, err := r.db.Pool.Exec(ctx, `
-		DELETE FROM tab_taps WHERE id IN (
-			SELECT DISTINCT ON (user_id) id FROM tab_taps
-			WHERE tab_id = $1 AND tile_id = $2 AND user_id = ANY($3) ORDER BY user_id, created_at DESC
-		)`, tabID, tileID, userIDs)
-	if err != nil {
-		return fmt.Errorf("removing taps: %w", err)
-	}
-	return nil
+// Untap takes back the last one of the tile for each person. Repeating a request changes nothing.
+func (r *TabRepository) Untap(ctx context.Context, tabID, id, tileID string, userIDs []string) error {
+	return r.db.WithTx(ctx, func(q database.Querier) error {
+		// One at a time, so that a repeated request sees what the first one did.
+		if _, err := q.Exec(ctx, `SELECT 1 FROM tabs WHERE id = $1 FOR UPDATE`, tabID); err != nil {
+			return fmt.Errorf("locking tab: %w", err)
+		}
+		_, err := q.Exec(ctx, `
+			UPDATE tab_taps t SET removed_by = $2::varchar || ':' || t.user_id, removed_at = NOW()
+			WHERE t.id IN (
+				SELECT DISTINCT ON (user_id) id FROM tab_taps
+				WHERE tab_id = $1 AND tile_id = $3 AND user_id = ANY($4) AND removed_by IS NULL ORDER BY user_id, created_at DESC
+			) AND NOT EXISTS (SELECT 1 FROM tab_taps d WHERE d.tab_id = $1 AND d.removed_by = $2::varchar || ':' || t.user_id)`, tabID, id, tileID, userIDs)
+		if err != nil {
+			return fmt.Errorf("removing taps: %w", err)
+		}
+		return nil
+	})
 }
 
 func (r *TabRepository) Close(ctx context.Context, groupID, id string) error {

@@ -92,6 +92,10 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		return existing, nil
 	} else if !apperrors.IsNotFoundError(err) {
 		return nil, apperrors.DatabaseError("getting expense", err)
+	} else if isTaken, err := s.expenseRepo.IsIDTaken(ctx, expense.ID, expense.GroupID); err != nil {
+		return nil, apperrors.DatabaseError("checking expense ID", err)
+	} else if isTaken {
+		return nil, apperrors.InvalidRequest("Invalid expense ID.")
 	}
 
 	if expense.DateISO.IsZero() {
@@ -138,6 +142,14 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
+		// Together with the expense, so a tab can never stay open after it has been paid.
+		taps, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
+		if err != nil {
+			return apperrors.DatabaseError("closing tab", err)
+		}
+		if expense.TabTaps != nil && *expense.TabTaps != taps {
+			return apperrors.TabChanged()
+		}
 		if err := txRepo.Create(ctx, expense); err != nil {
 			return apperrors.DatabaseError("creating expense", err)
 		}
@@ -175,6 +187,12 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		return nil
 	})
 
+	if apperrors.IsDuplicateError(err) {
+		// Someone else saved this tab or suggestion at the same moment.
+		if existing, getErr := s.expenseRepo.GetByID(ctx, expense.ID); getErr == nil && existing.GroupID == expense.GroupID {
+			return existing, nil
+		}
+	}
 	if err != nil {
 		zap.L().Error("Failed to create expense transactionally", zap.String("group_id", expense.GroupID), zap.Error(err))
 		return nil, err

@@ -34,6 +34,7 @@ type photo struct {
 }
 
 type bill struct {
+	ID          string    `json:"id"`
 	SplitMethod string    `json:"type"`
 	Photo       *string   `json:"receipt_image_url"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -97,10 +98,10 @@ func (c client) call(method, path string, body, result any) error {
 }
 
 // all reads every page. A missing page would make photos look unused, so any error stops the run.
-func all[T any](page func(offset int) ([]T, error)) ([]T, error) {
+func all[T any](page func(before []T) ([]T, error)) ([]T, error) {
 	var result []T
 	for {
-		items, err := page(len(result))
+		items, err := page(result)
 		if err != nil {
 			return nil, err
 		}
@@ -120,17 +121,22 @@ func main() {
 	}
 
 	// Photos first: one that is attached to a bill in between is then still seen as used.
-	photos, err := all(func(offset int) (page []photo, err error) {
+	photos, err := all(func(before []photo) (page []photo, err error) {
 		err = c.call(http.MethodPost, "/storage/v1/object/list/"+bucket, map[string]any{
-			"prefix": "", "limit": pageSize, "offset": offset, "sortBy": map[string]string{"column": "name", "order": "asc"},
+			"prefix": "", "limit": pageSize, "offset": len(before), "sortBy": map[string]string{"column": "name", "order": "asc"},
 		}, &page)
 		return page, err
 	})
 	if err != nil {
 		log.Fatal("listing photos: ", err)
 	}
-	bills, err := all(func(offset int) (page []bill, err error) {
-		err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/expenses?select=type,receipt_image_url,created_at&order=id&limit=%d&offset=%d", pageSize, offset), nil, &page)
+	bills, err := all(func(before []bill) (page []bill, err error) {
+		// Counting from the start would skip a bill whenever an earlier one is deleted meanwhile.
+		after := ""
+		if len(before) > 0 {
+			after = "&id=gt." + before[len(before)-1].ID
+		}
+		err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/expenses?select=id,type,receipt_image_url,created_at&order=id&limit=%d%s", pageSize, after), nil, &page)
 		return page, err
 	})
 	if err != nil {

@@ -182,12 +182,15 @@ func (s *TabService) Tap(ctx context.Context, groupID, id, tileID string, userID
 	return nil
 }
 
-func (s *TabService) Untap(ctx context.Context, groupID, tileID string, userIDs []string) error {
+func (s *TabService) Untap(ctx context.Context, groupID, id, tileID string, userIDs []string) error {
 	tabID, err := s.openID(ctx, groupID)
 	if err != nil {
 		return err
 	}
-	if err := s.tabRepo.Untap(ctx, tabID, tileID, userIDs); err != nil {
+	if _, err := uuid.Parse(id); err != nil {
+		return apperrors.InvalidRequest("Invalid tap.")
+	}
+	if err := s.tabRepo.Untap(ctx, tabID, id, tileID, userIDs); err != nil {
 		return apperrors.DatabaseError("removing taps", err)
 	}
 	return nil

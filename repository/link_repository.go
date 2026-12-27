@@ -67,7 +67,7 @@ func (r *LinkRepository) HasOpenTab(ctx context.Context, groupID string) (hasTab
 func (r *LinkRepository) Suggestions(ctx context.Context, groupID string) ([]models.Suggestion, error) {
 	rows, err := r.db.Pool.Query(ctx, `
 		SELECT id, suggested_by, paid_by, description, amount, currency, created_at FROM suggestions s
-		WHERE group_id = $1 AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.id = s.id)
+		WHERE group_id = $1 AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.id = s.id AND e.group_id = s.group_id)
 		ORDER BY created_at`, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("getting suggestions: %w", err)
@@ -84,7 +84,7 @@ func (r *LinkRepository) AddSuggestion(ctx context.Context, groupID string, s mo
 	tag, err := r.db.Pool.Exec(ctx, `
 		INSERT INTO suggestions (id, group_id, suggested_by, paid_by, description, amount, currency)
 		SELECT $1, $2::varchar, $3, $4, $5, $6, $7
-		WHERE (SELECT COUNT(*) FROM suggestions s WHERE group_id = $2::varchar AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.id = s.id)) < $8`,
+		WHERE (SELECT COUNT(*) FROM suggestions s WHERE group_id = $2::varchar AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.id = s.id AND e.group_id = s.group_id)) < $8`,
 		s.ID, groupID, s.SuggestedBy, s.PaidBy, s.Description, s.Amount, s.Currency, most)
 	if err != nil {
 		return false, fmt.Errorf("adding suggestion: %w", err)

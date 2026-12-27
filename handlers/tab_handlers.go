@@ -75,7 +75,7 @@ func (h *TabHandlers) registerShared(r chi.Router, path string, find groupFinder
 		return success, h.tabService.Tap(ctx, groupID, req.ID, req.TileID, req.UserIDs)
 	}))
 	r.Post(path+"/untap", handle(find, func(ctx context.Context, groupID string, req tapRequest) (any, error) {
-		return success, h.tabService.Untap(ctx, groupID, req.TileID, req.UserIDs)
+		return success, h.tabService.Untap(ctx, groupID, req.ID, req.TileID, req.UserIDs)
 	}))
 	r.Post(path+"/tiles", handle(find, func(ctx context.Context, groupID string, req models.TabTile) (any, error) {
 		return success, h.tabService.AddTile(ctx, groupID, req.Name, req.Emoji, req.Kind)

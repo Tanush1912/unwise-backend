@@ -121,6 +121,8 @@ type Expense struct {
 	Splits          []ExpenseSplit      `json:"splits,omitempty"`
 	Payers          []ExpensePayer      `json:"payers,omitempty"`
 	ReceiptItems    []ReceiptItem       `json:"receipt_items,omitempty"`
+	// TabTaps is how many things were on the live tab that this expense was made from.
+	TabTaps *int `json:"-"`
 }
 
 type ExpensePayer struct {
@@ -448,6 +450,8 @@ type Tab struct {
 	Tiles    []TabTile      `json:"tiles"`
 	Latest   []TabTap       `json:"latest"`
 	People   []SharedMember `json:"people"`
+	// Recent holds the IDs of the latest requests that are already in the counts.
+	Recent []string `json:"recent"`
 }
 
 type TabTile struct {
