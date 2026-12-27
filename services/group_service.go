@@ -252,19 +252,23 @@ func (s *groupService) Delete(ctx context.Context, groupID, userID string) error
 		return err
 	}
 
-	balances, err := s.calculateBalances(ctx, groupID)
-	if err != nil {
-		return apperrors.DatabaseError("calculating balances", err)
-	}
-	if len(balances) > 0 {
-		return apperrors.CannotDeleteGroupWithDebts()
-	}
-
-	if err := s.groupRepo.Delete(ctx, groupID); err != nil {
-		return apperrors.DatabaseError("deleting group", err)
-	}
-
-	return nil
+	return s.db.WithTx(ctx, func(q database.Querier) error {
+		groupRepo := s.groupRepo.WithTx(q)
+		if err := groupRepo.Lock(ctx, groupID); err != nil {
+			return apperrors.DatabaseError("locking group", err)
+		}
+		balances, err := s.calculateBalances(ctx, s.expenseRepo.WithTx(q), groupID)
+		if err != nil {
+			return apperrors.DatabaseError("calculating balances", err)
+		}
+		if len(balances) > 0 {
+			return apperrors.CannotDeleteGroupWithDebts()
+		}
+		if err := groupRepo.Delete(ctx, groupID); err != nil {
+			return apperrors.DatabaseError("deleting group", err)
+		}
+		return nil
+	})
 }
 
 func (s *groupService) AddMember(ctx context.Context, groupID, userID, newMemberEmail string) error {
@@ -330,21 +334,20 @@ func (s *groupService) RemoveMember(ctx context.Context, groupID, userID, member
 		return err
 	}
 
-	balances, err := s.calculateBalances(ctx, groupID)
-	if err != nil {
-		return apperrors.DatabaseError("calculating balances", err)
-	}
-
-	for _, b := range balances {
-		if b.UserID == memberToRemoveID && math.Abs(b.OwedAmount) > BalanceThreshold {
-			return apperrors.CannotRemoveMemberWithBalance()
-		}
-	}
-
 	return s.db.WithTx(ctx, func(q database.Querier) error {
 		groupRepo := s.groupRepo.WithTx(q)
 		if err := groupRepo.Lock(ctx, groupID); err != nil {
 			return apperrors.DatabaseError("locking group", err)
+		}
+		// Under the lock, so a bill that is being saved for them counts.
+		balances, err := s.calculateBalances(ctx, s.expenseRepo.WithTx(q), groupID)
+		if err != nil {
+			return apperrors.DatabaseError("calculating balances", err)
+		}
+		for _, b := range balances {
+			if b.UserID == memberToRemoveID && math.Abs(b.OwedAmount) > BalanceThreshold {
+				return apperrors.CannotRemoveMemberWithBalance()
+			}
 		}
 		if err := groupRepo.RemoveMember(ctx, groupID, memberToRemoveID, userID != memberToRemoveID); err != nil {
 			return apperrors.DatabaseError("removing member", err)
@@ -441,8 +444,8 @@ func (s *groupService) GetTransactions(ctx context.Context, groupID, userID stri
 	return enrichedTransactions, nil
 }
 
-func (s *groupService) calculateBalances(ctx context.Context, groupID string) ([]models.Balance, error) {
-	balancesByCurrency, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
+func (s *groupService) calculateBalances(ctx context.Context, expenseRepo repository.ExpenseRepository, groupID string) ([]models.Balance, error) {
+	balancesByCurrency, err := expenseRepo.GetGroupMemberBalances(ctx, groupID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting group member balances", err)
 	}
