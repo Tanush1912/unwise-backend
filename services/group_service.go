@@ -365,12 +365,17 @@ func (s *groupService) GetTransactions(ctx context.Context, groupID, userID stri
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting transactions", err)
 	}
+	receiptItems, err := s.expenseRepo.GetReceiptItemsByGroup(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting receipt items", err)
+	}
 
 	enrichedTransactions := make([]models.Transaction, 0, len(transactions))
 	userCache := make(map[string]*models.User)
 
 	for _, t := range transactions {
 		enriched := t
+		enriched.ReceiptItems = receiptItems[t.ID]
 
 		if t.Category == models.TransactionCategoryPayment || t.Category == models.TransactionCategoryRepayment {
 			enriched.Type = "repayment"

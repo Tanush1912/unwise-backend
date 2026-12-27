@@ -25,6 +25,7 @@ type ExpenseService interface {
 	Update(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error)
 	Delete(ctx context.Context, expenseID, userID string) error
 	Restore(ctx context.Context, expenseID, userID string) (*models.Expense, error)
+	SetAside(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) error
 	History(ctx context.Context, expenseID, userID string) (*models.ExpenseHistory, error)
 	GroupHistory(ctx context.Context, groupID, userID string) (*models.ExpenseHistory, error)
 }
@@ -105,6 +106,16 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 		return nil, apperrors.DatabaseError("checking expense ID", err)
 	} else if isTaken {
 		return nil, apperrors.InvalidRequest("Invalid expense ID.")
+	} else if events, err := s.expenseRepo.GetHistory(ctx, expense.ID); err != nil {
+		return nil, apperrors.DatabaseError("getting history", err)
+	} else if len(events) > 0 && action == "added" {
+		// A phone that never got the answer sends the bill again, maybe after someone deleted it.
+		// Accepting a suggestion a second time is on purpose.
+		if isOpen, err := s.expenseRepo.IsOpenSuggestion(ctx, expense.ID); err != nil {
+			return nil, apperrors.DatabaseError("checking suggestion", err)
+		} else if !isOpen {
+			return nil, apperrors.ExpenseDeleted()
+		}
 	}
 
 	if expense.DateISO.IsZero() {

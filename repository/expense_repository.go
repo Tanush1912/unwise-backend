@@ -23,6 +23,7 @@ type ExpenseRepository interface {
 	GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error)
 	Create(ctx context.Context, expense *models.Expense) error
 	IsIDTaken(ctx context.Context, id, groupID string) (bool, error)
+	IsOpenSuggestion(ctx context.Context, id string) (bool, error)
 	CloseTab(ctx context.Context, id, groupID string) (version int, err error)
 	Update(ctx context.Context, expense *models.Expense) (bool, error)
 	GetExplanation(ctx context.Context, id, key string) (string, error)
@@ -35,6 +36,7 @@ type ExpenseRepository interface {
 	CreatePayer(ctx context.Context, payer *models.ExpensePayer) error
 	DeletePayers(ctx context.Context, expenseID string) error
 	GetReceiptItems(ctx context.Context, expenseID string) ([]models.ReceiptItem, error)
+	GetReceiptItemsByGroup(ctx context.Context, groupID string) (map[string][]models.ReceiptItem, error)
 	Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error)
 	CreateReceiptItem(ctx context.Context, item *models.ReceiptItem) error
 	GetReceiptItemAssignments(ctx context.Context, receiptItemID string) ([]models.ReceiptItemAssignment, error)
@@ -199,6 +201,14 @@ func (r *expenseRepository) IsIDTaken(ctx context.Context, id, groupID string) (
 	return isTaken, nil
 }
 
+// IsOpenSuggestion reports whether someone is still being asked about this bill.
+func (r *expenseRepository) IsOpenSuggestion(ctx context.Context, id string) (isOpen bool, err error) {
+	if err = r.getQuerier().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM suggestions WHERE id = $1)`, id).Scan(&isOpen); err != nil {
+		return false, fmt.Errorf("checking suggestion: %w", err)
+	}
+	return isOpen, nil
+}
+
 // CloseTab closes the tab that an expense is made from, if it is one, and returns its version. Locking it first keeps out taps that arrive at the same moment.
 func (r *expenseRepository) CloseTab(ctx context.Context, id, groupID string) (version int, err error) {
 	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM tabs WHERE id = $1 AND group_id = $2 FOR UPDATE`, id, groupID); err != nil {
@@ -334,6 +344,33 @@ func (r *expenseRepository) DeleteSplits(ctx context.Context, expenseID string) 
 	return nil
 }
 
+// GetReceiptItemsByGroup returns the items of all bills in a group by the ID of the bill, with only
+// what a phone needs to change a bill without a connection.
+func (r *expenseRepository) GetReceiptItemsByGroup(ctx context.Context, groupID string) (map[string][]models.ReceiptItem, error) {
+	rows, err := r.getQuerier().Query(ctx, `
+		SELECT i.expense_id, i.id, i.name, i.price::FLOAT8, ARRAY(SELECT a.user_id FROM receipt_item_assignments a WHERE a.receipt_item_id = i.id ORDER BY a.user_id)::TEXT[]
+		FROM receipt_items i JOIN expenses e ON e.id = i.expense_id
+		WHERE e.group_id = $1 ORDER BY i.expense_id, i.position, i.ctid`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("getting receipt items of group: %w", err)
+	}
+	items := map[string][]models.ReceiptItem{}
+	var item models.ReceiptItem
+	var people []string
+	if _, err := pgx.ForEachRow(rows, []any{&item.ExpenseID, &item.ID, &item.Name, &item.Price, &people}, func() error {
+		next := item
+		next.Assignments = []models.ReceiptItemAssignment{}
+		for _, person := range people {
+			next.Assignments = append(next.Assignments, models.ReceiptItemAssignment{ReceiptItemID: item.ID, UserID: person})
+		}
+		items[item.ExpenseID] = append(items[item.ExpenseID], next)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("reading receipt items of group: %w", err)
+	}
+	return items, nil
+}
+
 func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID string) ([]models.ReceiptItem, error) {
 	query := `SELECT id, expense_id, name, price, created_at
 	          FROM receipt_items WHERE expense_id = $1
@@ -449,7 +486,7 @@ func (r *expenseRepository) CreateReceiptItemAssignment(ctx context.Context, ass
 
 func (r *expenseRepository) GetTransactionsByGroupID(ctx context.Context, groupID string) ([]models.Transaction, error) {
 	query := `SELECT e.id, e.group_id, e.paid_by_user_id, e.total_amount, e.currency, e.description,
-	          e.receipt_image_url, e.type, e.category, e.tax, e.cgst, e.sgst, e.service_charge, e.explanation,
+	          e.receipt_image_url, e.type, e.category, e.tax, e.cgst, e.sgst, e.service_charge, e.adjustments, e.recurring_id, e.explanation,
 	          e.created_at, e.updated_at, e.transaction_timestamp, e.date_only::TEXT, e.time_only::TEXT,
 	          u.id, u.email, u.name, u.avatar_url, u.created_at, u.updated_at
 	          FROM expenses e
@@ -475,7 +512,7 @@ func (r *expenseRepository) GetTransactionsByGroupID(ctx context.Context, groupI
 		err := rows.Scan(
 			&t.ID, &t.GroupID, &t.PaidByUserID, &t.TotalAmount, &t.Currency,
 			&t.Expense.Description, &t.ReceiptImageURL, &t.Expense.Type, &t.Category,
-			&t.Tax, &t.CGST, &t.SGST, &t.ServiceCharge, &t.Explanation,
+			&t.Tax, &t.CGST, &t.SGST, &t.ServiceCharge, &t.Adjustments, &t.RecurringID, &t.Explanation,
 			&t.CreatedAt, &t.UpdatedAt, &t.DateISO, &t.Date, &t.Time,
 			&userID, &userEmail, &userName, &userAvatarURL,
 			&userCreatedAt, &userUpdatedAt,

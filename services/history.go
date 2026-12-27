@@ -153,6 +153,32 @@ func (s *expenseService) Restore(ctx context.Context, expenseID, userID string) 
 	return s.create(ctx, userID, expense, splits, "restored", &before)
 }
 
+// SetAside records a version of a bill that did not become the bill.
+func (s *expenseService) SetAside(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) error {
+	current, err := s.GetByID(ctx, expenseID, userID)
+	if err != nil {
+		return err
+	}
+	expense.ID, expense.GroupID, expense.Category, expense.RecurringID = current.ID, current.GroupID, current.Category, current.RecurringID
+	if expense.DateISO.IsZero() {
+		expense.DateISO, expense.Date, expense.Time = current.DateISO, current.Date, current.Time
+	}
+	if expense.Currency, err = resolveCurrency(ctx, s.groupRepo, expense.GroupID, expense.Currency); err != nil {
+		return err
+	}
+	if err := s.validateExpenseAmounts(expense, splits); err != nil {
+		return err
+	}
+	if err := checkAdjustments(expense); err != nil {
+		return err
+	}
+	if err := checkParticipants(ctx, s.groupRepo, expense, splits, current); err != nil {
+		return err
+	}
+	roundToCents(expense, splits)
+	return recordChange(ctx, s.expenseRepo, "set_aside", userID, expense, versionOf(current, current.Splits), versionOf(expense, splits))
+}
+
 // withoutRepeats lists everyone once. Someone who took over the place of a guest can be on an older
 // version twice.
 func withoutRepeats(v *models.ExpenseVersion) *models.ExpenseVersion {

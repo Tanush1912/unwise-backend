@@ -164,6 +164,14 @@ func (s *RecurringService) Repeat(ctx context.Context, expenseID, userID, every,
 	if every != "week" && every != "month" && every != "year" || expense.Category != models.TransactionCategoryExpense {
 		return apperrors.InvalidRequest("This cannot repeat.")
 	}
+	if expense.RecurringID != nil {
+		// Asked again after the first answer got lost.
+		if same, err := s.recurringRepo.ByID(ctx, *expense.RecurringID); err != nil {
+			return apperrors.DatabaseError("getting recurring bill", err)
+		} else if same != nil && same.Every == every {
+			return nil
+		}
+	}
 	date, err := today(time.Now(), timeZone)
 	if err != nil || timeZone == "" {
 		return apperrors.InvalidRequest("Unknown time zone.")
