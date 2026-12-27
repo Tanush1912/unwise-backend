@@ -11,6 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Taps are only ever marked as removed, so neither count goes down.
+const tabVersion = `SELECT COUNT(*) + COUNT(removed_by) FROM tab_taps WHERE tab_id = $1`
+
 type TabRepository struct {
 	db *database.DB
 }
@@ -70,6 +73,10 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 	tab := &models.Tab{ID: id}
 	if err := r.db.Pool.QueryRow(ctx, `SELECT opened_at FROM tabs WHERE id = $1`, id).Scan(&tab.OpenedAt); err != nil {
 		return nil, fmt.Errorf("getting tab: %w", err)
+	}
+	// Before the counts: a tap in between then makes this version outdated, and never the counts.
+	if err := r.db.Pool.QueryRow(ctx, tabVersion, id).Scan(&tab.Version); err != nil {
+		return nil, fmt.Errorf("getting tab version: %w", err)
 	}
 	rows, err := r.db.Pool.Query(ctx, `
 		SELECT t.id, t.name, t.emoji, t.kind, COALESCE(c.counts, '{}') FROM tab_tiles t

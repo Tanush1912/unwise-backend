@@ -121,8 +121,8 @@ type Expense struct {
 	Splits          []ExpenseSplit      `json:"splits,omitempty"`
 	Payers          []ExpensePayer      `json:"payers,omitempty"`
 	ReceiptItems    []ReceiptItem       `json:"receipt_items,omitempty"`
-	// TabTaps is how many things were on the live tab that this expense was made from.
-	TabTaps *int `json:"-"`
+	// TabVersion is which version of the live tab this expense was made from.
+	TabVersion *int `json:"-"`
 }
 
 // ExpenseVersion is a whole bill at one moment. Lists of people are lists and not maps, because
@@ -505,6 +505,8 @@ type Tab struct {
 	Tiles    []TabTile      `json:"tiles"`
 	Latest   []TabTap       `json:"latest"`
 	People   []SharedMember `json:"people"`
+	// Version goes up with every tap and every removal, so moving a drink counts as a change.
+	Version int `json:"version"`
 	// Recent holds the IDs of the latest requests that are already in the counts.
 	Recent []string `json:"recent"`
 }

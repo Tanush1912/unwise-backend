@@ -155,11 +155,11 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 			return err
 		}
 		// Together with the expense, so a tab can never stay open after it has been paid.
-		taps, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
+		version, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
 		if err != nil {
 			return apperrors.DatabaseError("closing tab", err)
 		}
-		if expense.TabTaps != nil && *expense.TabTaps != taps {
+		if expense.TabVersion != nil && *expense.TabVersion != version {
 			return apperrors.TabChanged()
 		}
 		if err := txRepo.Create(ctx, expense); err != nil {

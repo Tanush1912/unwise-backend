@@ -232,8 +232,13 @@ func (r *groupRepository) AddMember(ctx context.Context, groupID, userID string)
 // RemoveMember also takes back what the person had on the open tab. Someone who was thrown out
 // knows the group's link, so it stops working. Must run in a transaction.
 func (r *groupRepository) RemoveMember(ctx context.Context, groupID, userID string, wasThrownOut bool) error {
+	// Waits for taps that are being saved, so that those are taken back too.
+	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM tabs WHERE group_id = $1 AND closed_at IS NULL FOR UPDATE`, groupID); err != nil {
+		return fmt.Errorf("locking tab: %w", err)
+	}
 	queries := []string{
-		`DELETE FROM tab_taps WHERE user_id = $2 AND tab_id IN (SELECT id FROM tabs WHERE group_id = $1 AND closed_at IS NULL)`,
+		`UPDATE tab_taps SET removed_by = 'left:' || id, removed_at = NOW()
+		 WHERE user_id = $2 AND removed_by IS NULL AND tab_id IN (SELECT id FROM tabs WHERE group_id = $1 AND closed_at IS NULL)`,
 		`DELETE FROM group_members WHERE group_id = $1 AND user_id = $2`,
 	}
 	if wasThrownOut {
