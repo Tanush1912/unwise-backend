@@ -22,7 +22,8 @@ type CreateGroupRequest struct {
 	Name         string           `json:"name"`
 	Type         models.GroupType `json:"type"`
 	Currency     string           `json:"currency"`
-	MemberEmails []string         `json:"member_emails"`
+	// MemberEmails can also have the IDs of people they know already.
+	MemberEmails []string `json:"member_emails"`
 }
 
 type UpdateGroupRequest struct {
@@ -30,6 +31,7 @@ type UpdateGroupRequest struct {
 }
 
 type AddMemberRequest struct {
+	// Email can also be the ID of someone they know already.
 	Email string `json:"email"`
 }
 
@@ -208,7 +210,7 @@ func (h *Handlers) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	zap.L().Info("Member added to group", zap.String("group_id", groupID), zap.String("email", req.Email))
+	zap.L().Info("Member added to group", zap.String("group_id", groupID))
 
 	respondJSON(w, http.StatusOK, map[string]string{"message": "Member added successfully"})
 }

@@ -3,6 +3,7 @@ package errors
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type ErrorCode string
@@ -198,6 +199,9 @@ func UserNotFound() *AppError {
 }
 
 func UserNotFoundByEmail(email string) *AppError {
+	if !strings.Contains(email, "@") {
+		return UserNotFound()
+	}
 	return &AppError{
 		Type:    ErrorTypeNotFound,
 		Code:    CodeUserNotFound,

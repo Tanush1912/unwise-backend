@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"unwise-backend/database"
@@ -106,7 +107,7 @@ func (s *groupService) GetDetailedByUserID(ctx context.Context, userID string) (
 	return groups, nil
 }
 
-func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error) {
+func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, members []string) (*models.Group, error) {
 	if groupType == "" {
 		groupType = models.GroupTypeOther
 	}
@@ -136,13 +137,10 @@ func (s *groupService) Create(ctx context.Context, userID string, name string, g
 		}
 
 		txUserRepo := s.userRepo.WithTx(q)
-		for _, email := range memberEmails {
-			user, err := txUserRepo.GetByEmail(ctx, email)
+		for _, member := range members {
+			user, err := findPerson(ctx, txUserRepo, userID, member)
 			if err != nil {
-				if apperrors.IsNotFoundError(err) {
-					return apperrors.UserNotFoundByEmail(email)
-				}
-				return apperrors.DatabaseError("finding user by email", err)
+				return err
 			}
 			if user.ID != userID {
 				if err := txRepo.AddMember(ctx, group.ID, user.ID); err != nil {
@@ -294,23 +292,32 @@ func hasBalance(balances map[string]map[string]float64) bool {
 	return false
 }
 
-func (s *groupService) AddMember(ctx context.Context, groupID, userID, newMemberEmail string) error {
+// findPerson takes an email address, or the ID of someone this person knows already: a friend, or
+// someone in one of their groups. Anyone else's ID is as good as unknown.
+func findPerson(ctx context.Context, users repository.UserRepository, userID, who string) (*models.User, error) {
+	who = strings.TrimSpace(who)
+	find := users.GetByEmail
+	if !strings.Contains(who, "@") {
+		find = func(ctx context.Context, id string) (*models.User, error) { return users.GetKnown(ctx, userID, id) }
+	}
+	user, err := find(ctx, who)
+	if apperrors.IsNotFoundError(err) {
+		return nil, apperrors.UserNotFoundByEmail(who)
+	} else if err != nil {
+		return nil, apperrors.DatabaseError("finding user", err)
+	}
+	return user, nil
+}
+
+func (s *groupService) AddMember(ctx context.Context, groupID, userID, member string) error {
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
 		return err
 	}
 
-	zap.L().Info("Adding member to group", zap.String("group_id", groupID), zap.String("requested_by", userID), zap.String("email", newMemberEmail))
-
-	user, err := s.userRepo.GetByEmail(ctx, newMemberEmail)
+	user, err := findPerson(ctx, s.userRepo, userID, member)
 	if err != nil {
-		zap.L().Error("User lookup failed for email", zap.String("email", newMemberEmail), zap.Error(err))
-		if apperrors.IsNotFoundError(err) {
-			return apperrors.UserNotFoundByEmail(newMemberEmail)
-		}
-		return apperrors.DatabaseError("finding user by email", err)
+		return err
 	}
-
-	zap.L().Info("Found user for group invitation", zap.String("email", user.Email), zap.String("user_id", user.ID), zap.String("group_id", groupID))
 
 	if err := s.groupRepo.AddMember(ctx, groupID, user.ID); err != nil {
 		zap.L().Error("Failed to add member to group", zap.String("user_id", user.ID), zap.String("group_id", groupID), zap.Error(err))
@@ -470,7 +477,6 @@ func (s *groupService) GetTransactions(ctx context.Context, groupID, userID stri
 			splitUser, err := s.getUserWithCache(ctx, enriched.Splits[i].UserID, userCache)
 			if err == nil {
 				enriched.Splits[i].UserName = splitUser.Name
-				enriched.Splits[i].UserEmail = splitUser.Email
 			}
 		}
 

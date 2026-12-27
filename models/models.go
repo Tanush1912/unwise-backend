@@ -6,9 +6,10 @@ import (
 
 type User struct {
 	// workaround: as in DashboardGroup, the balance in the group's default currency.
-	Balance       float64    `json:"balance"`
-	ID            string     `json:"id" db:"id"`
-	Email         string     `json:"email" db:"email"`
+	Balance float64 `json:"balance"`
+	ID      string  `json:"id" db:"id"`
+	// Email never leaves the server. People in a group only see each other's names.
+	Email         string     `json:"-" db:"email"`
 	Name          string     `json:"name" db:"name"`
 	AvatarURL     *string    `json:"avatar_url,omitempty" db:"avatar_url"`
 	IsPlaceholder bool       `json:"is_placeholder" db:"is_placeholder"`
@@ -269,7 +270,6 @@ type ExpenseSplit struct {
 	CreatedAt  time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
 	UserName   string    `json:"user_name,omitempty"`
-	UserEmail  string    `json:"user_email,omitempty"`
 }
 
 type ReceiptItem struct {
@@ -422,9 +422,16 @@ type FriendGroupBalance struct {
 	Amount    float64 `json:"amount"`
 }
 
-type FriendWithBalance struct {
+// Person is someone who can be added.
+type Person struct {
 	UserInfo
-	Email         string               `json:"email"`
+	// workaround: pages from before 2026-12-28 use this to add someone, and break without it. It has
+	// the ID, which is accepted in place of an address. Remove when those pages are gone (2027-02).
+	Email string `json:"email"`
+}
+
+type FriendWithBalance struct {
+	Person
 	NetBalance    float64              `json:"net_balance"`
 	Balances      []CurrencyAmount     `json:"balances,omitempty"`
 	Groups        []DashboardGroup     `json:"groups"`

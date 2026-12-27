@@ -11,6 +11,7 @@ import (
 type UserRepository interface {
 	GetByID(ctx context.Context, id string) (*models.User, error)
 	GetByEmail(ctx context.Context, email string) (*models.User, error)
+	GetKnown(ctx context.Context, userID, id string) (*models.User, error)
 	Create(ctx context.Context, user *models.User) error
 	Update(ctx context.Context, user *models.User) error
 	UpdateAvatarURL(ctx context.Context, userID string, avatarURL string) error
@@ -52,6 +53,20 @@ func (r *userRepository) GetByID(ctx context.Context, id string) (*models.User, 
 	)
 	if err != nil {
 		return nil, fmt.Errorf("getting user by id: %w", err)
+	}
+	return &user, nil
+}
+
+// GetKnown finds someone by ID who is a friend of this person or in one of their groups.
+func (r *userRepository) GetKnown(ctx context.Context, userID, id string) (*models.User, error) {
+	var user models.User
+	err := r.getQuerier().QueryRow(ctx, `
+		SELECT id, name FROM users u WHERE id = $2 AND NOT is_placeholder AND email IS NOT NULL AND (
+			EXISTS (SELECT 1 FROM friends WHERE user_id = $1 AND friend_id = u.id)
+			OR EXISTS (SELECT 1 FROM group_members a JOIN group_members b ON b.group_id = a.group_id WHERE a.user_id = $1 AND b.user_id = u.id)
+		)`, userID, id).Scan(&user.ID, &user.Name)
+	if err != nil {
+		return nil, fmt.Errorf("getting known user: %w", err)
 	}
 	return &user, nil
 }
