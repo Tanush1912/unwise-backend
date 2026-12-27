@@ -49,6 +49,7 @@ Style:
 - Write like a friend explaining it in a text message. Simple words that a 12 year old understands.
 - At most 18 words per sentence. One idea per sentence.
 - Use first names and the exact amounts above. Do not calculate new amounts.
+- Name people. Never write "everyone", "everyone else", "others" or "both": it is easy to include someone by mistake.
 - Never use these words: transaction, debt, obligation, balance, algorithm, simplified, effectively, indirectly, shifted, net, settle.
 - Say "gets back" for money someone is owed and "owes" for money they have to pay.
 

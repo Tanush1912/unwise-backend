@@ -29,11 +29,20 @@ func formatMoney(amount float64, currency string) string {
 	if !ok {
 		symbol = currency + " "
 	}
+	whole, fraction, _ := strings.Cut(fmt.Sprintf("%.2f", amount), ".")
+	// Rupees group the last three digits, then pairs: 12,34,567.
+	size := 3
+	for i := len(whole) - size; i > 0; i -= size {
+		whole = whole[:i] + "," + whole[i:]
+		if currency == "INR" {
+			size = 2
+		}
+	}
 	// An uneven split can still leave a fraction, which has to stay visible.
 	if wholeUnitCurrencies[currency] && amount == math.Trunc(amount) {
-		return fmt.Sprintf("%s%.0f", symbol, amount)
+		return symbol + whole
 	}
-	return fmt.Sprintf("%s%.2f", symbol, amount)
+	return symbol + whole + "." + fraction
 }
 
 func normalizeCurrency(code string) string {

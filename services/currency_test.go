@@ -36,7 +36,7 @@ func TestFormatMoney(t *testing.T) {
 		amount   float64
 		currency string
 		want     string
-	}{{5, "EUR", "€5.00"}, {50000, "VND", "₫50000"}, {333.33, "JPY", "¥333.33"}, {7.5, "CHF", "CHF 7.50"}} {
+	}{{5, "EUR", "€5.00"}, {50000, "VND", "₫50,000"}, {1234567.5, "INR", "₹12,34,567.50"}, {1234567.5, "USD", "$1,234,567.50"}, {999, "INR", "₹999.00"}, {333.33, "JPY", "¥333.33"}, {7.5, "CHF", "CHF 7.50"}} {
 		if got := formatMoney(tt.amount, tt.currency); got != tt.want {
 			t.Errorf("formatMoney(%v, %s) = %q, want %q", tt.amount, tt.currency, got, tt.want)
 		}
