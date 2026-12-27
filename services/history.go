@@ -163,7 +163,13 @@ func (s *expenseService) SetAside(ctx context.Context, expenseID, userID string,
 	if expense.DateISO.IsZero() {
 		expense.DateISO, expense.Date, expense.Time = current.DateISO, current.Date, current.Time
 	}
+	if expense.Currency, err = resolveCurrency(ctx, s.groupRepo, expense.GroupID, expense.Currency); err != nil {
+		return err
+	}
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
+		return err
+	}
+	if err := checkAdjustments(expense); err != nil {
 		return err
 	}
 	if err := checkParticipants(ctx, s.groupRepo, expense, splits, current); err != nil {
