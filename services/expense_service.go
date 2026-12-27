@@ -1,8 +1,10 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"math"
+	"slices"
 	"time"
 
 	"unwise-backend/database"
@@ -78,7 +80,18 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		return nil, err
 	}
 
-	expense.ID = uuid.New().String()
+	// The form sends its own ID, so trying again after a lost connection finds the expense that
+	// was already saved instead of adding it twice.
+	if expense.ID == "" {
+		expense.ID = uuid.New().String()
+	} else if existing, err := s.expenseRepo.GetByID(ctx, expense.ID); err == nil {
+		if existing.GroupID != expense.GroupID {
+			return nil, apperrors.InvalidRequest("Invalid expense ID.")
+		}
+		return existing, nil
+	} else if !apperrors.IsNotFoundError(err) {
+		return nil, apperrors.DatabaseError("getting expense", err)
+	}
 
 	if expense.DateISO.IsZero() {
 		expense.DateISO = time.Now()
@@ -211,7 +224,7 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 	if expense.ReceiptImageURL == nil {
 		expense.ReceiptImageURL = existingExpense.ReceiptImageURL
 	}
-	if len(expense.ReceiptItems) == 0 {
+	if len(expense.ReceiptItems) == 0 && expense.Type == models.ExpenseTypeItemized {
 		expense.ReceiptItems = existingExpense.ReceiptItems
 	}
 
@@ -242,8 +255,10 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
 
-		if err := txRepo.Update(ctx, expense); err != nil {
+		if updated, err := txRepo.Update(ctx, expense); err != nil {
 			return apperrors.DatabaseError("updating expense", err)
+		} else if !updated {
+			return apperrors.ExpenseChanged()
 		}
 
 		if err := txRepo.DeletePayers(ctx, expenseID); err != nil {
@@ -373,6 +388,11 @@ func (s *expenseService) checkParticipants(ctx context.Context, expense *models.
 		for _, split := range existing.Splits {
 			allowed[split.UserID] = true
 		}
+		for _, item := range existing.ReceiptItems {
+			for _, assignment := range item.Assignments {
+				allowed[assignment.UserID] = true
+			}
+		}
 	}
 
 	paid, owes := make(map[string]bool), make(map[string]bool)
@@ -416,19 +436,22 @@ func roundToCents(expense *models.Expense, splits []models.ExpenseSplit) {
 
 	round := func(n int, amount func(i int) *float64) {
 		left := total
+		order, fractions := make([]int, n), make([]float64, n)
 		for i := range n {
-			cents := math.Floor(*amount(i)*RoundingFactor + 1e-6)
+			exact := *amount(i) * RoundingFactor
+			cents := math.Floor(exact + 1e-6)
+			order[i], fractions[i] = i, exact-cents
 			left -= cents
 			*amount(i) = cents / RoundingFactor
 		}
-		for i := range n {
+		// Whoever lost the most to rounding down gets a cent back first.
+		slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(fractions[b], fractions[a]) })
+		for _, i := range order {
 			if left < 1 {
 				return
 			}
-			if *amount(i) > 0 {
-				*amount(i) = math.Round(*amount(i)*RoundingFactor+1) / RoundingFactor
-				left--
-			}
+			*amount(i) = math.Round(*amount(i)*RoundingFactor+1) / RoundingFactor
+			left--
 		}
 	}
 	round(len(expense.Payers), func(i int) *float64 { return &expense.Payers[i].AmountPaid })

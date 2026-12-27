@@ -339,6 +339,14 @@ func DebtsChanged() *AppError {
 	}
 }
 
+func ExpenseChanged() *AppError {
+	return &AppError{
+		Type:    ErrorTypeConflict,
+		Code:    CodeInvalidRequest,
+		Message: "Someone else changed this while you were editing. Open it again to see the latest version.",
+	}
+}
+
 func ExchangeRatesUnavailable(err error) *AppError {
 	return &AppError{
 		Type:    ErrorTypeServiceUnavailable,

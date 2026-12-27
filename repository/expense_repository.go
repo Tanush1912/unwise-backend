@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"time"
 
 	"unwise-backend/database"
 	"unwise-backend/models"
@@ -19,7 +20,7 @@ type ExpenseRepository interface {
 	GetUserBalanceInGroup(ctx context.Context, groupID, userID string) (float64, error)
 	GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error)
 	Create(ctx context.Context, expense *models.Expense) error
-	Update(ctx context.Context, expense *models.Expense) error
+	Update(ctx context.Context, expense *models.Expense) (bool, error)
 	GetExplanation(ctx context.Context, id, key string) (string, error)
 	UpdateExplanation(ctx context.Context, id, explanation, key string) error
 	Delete(ctx context.Context, id string) error
@@ -197,23 +198,29 @@ func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense)
 	return nil
 }
 
-func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense) error {
+// Update reports false when the expense changed after expense.UpdatedAt. A zero UpdatedAt skips
+// that check.
+func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense) (bool, error) {
+	var version *time.Time
+	if !expense.UpdatedAt.IsZero() {
+		version = &expense.UpdatedAt
+	}
 	query := `UPDATE expenses SET total_amount = $1, description = $2, 
 	          receipt_image_url = $3, type = $4, category = $5, 
 	          tax = $6, cgst = $7, sgst = $8, service_charge = $9, transaction_timestamp = $10, date_only = $11, time_only = $12, currency = $13,
 	          paid_by_user_id = $14, updated_at = NOW()
-	          WHERE id = $15`
+	          WHERE id = $15 AND ($16::timestamptz IS NULL OR updated_at = $16)`
 
-	_, err := r.getQuerier().Exec(ctx, query,
+	tag, err := r.getQuerier().Exec(ctx, query,
 		expense.TotalAmount, expense.Description, expense.ReceiptImageURL,
 		expense.Type, expense.Category,
 		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time,
-		expense.Currency, expense.PaidByUserID, expense.ID,
+		expense.Currency, expense.PaidByUserID, expense.ID, version,
 	)
 	if err != nil {
-		return fmt.Errorf("updating expense: %w", err)
+		return false, fmt.Errorf("updating expense: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() > 0, nil
 }
 
 // GetExplanation returns the saved explanation, or "" if it was based on something else.

@@ -18,6 +18,8 @@ import (
 )
 
 type CreateExpenseRequest struct {
+	// Made up by the form and kept when it tries again.
+	ID              string                     `json:"id"`
 	GroupID         string                     `json:"group_id"`
 	TotalAmount     float64                    `json:"total_amount"`
 	Currency        string                     `json:"currency"`
@@ -43,6 +45,8 @@ type ReceiptItemRequest struct {
 }
 
 type UpdateExpenseRequest struct {
+	// The updated_at of the version being edited.
+	Version         time.Time                  `json:"version"`
 	TotalAmount     float64                    `json:"total_amount"`
 	Currency        string                     `json:"currency"`
 	Description     string                     `json:"description"`
@@ -121,6 +125,10 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		handleError(w, apperrors.InvalidRequest("Invalid Group ID format. Must be a valid UUID."))
 		return
 	}
+	if req.ID != "" && uuid.Validate(req.ID) != nil {
+		handleError(w, apperrors.InvalidRequest("Invalid Expense ID format."))
+		return
+	}
 	if req.TotalAmount <= 0 {
 		handleError(w, apperrors.InvalidAmount("Total amount must be greater than zero."))
 		return
@@ -146,6 +154,7 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 	}
 
 	expense := &models.Expense{
+		ID:              req.ID,
 		GroupID:         req.GroupID,
 		TotalAmount:     req.TotalAmount,
 		Currency:        req.Currency,
@@ -242,6 +251,7 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 	}
 
 	expense := &models.Expense{
+		UpdatedAt:       req.Version,
 		TotalAmount:     req.TotalAmount,
 		Currency:        req.Currency,
 		Description:     req.Description,

@@ -123,8 +123,11 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 		email, _ := claims["email"].(string)
 		name := ""
 		if metadata, ok := claims["user_metadata"].(map[string]interface{}); ok {
-			if n, ok := metadata["full_name"].(string); ok {
-				name = n
+			// Google sends full_name, the sign up form stores name.
+			for _, key := range []string{"full_name", "name"} {
+				if n, _ := metadata[key].(string); name == "" {
+					name = n
+				}
 			}
 		}
 

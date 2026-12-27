@@ -1,6 +1,7 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,11 +25,12 @@ type ExplanationService interface {
 type explanationService struct {
 	expenseRepo repository.ExpenseRepository
 	groupRepo   repository.GroupRepository
+	userRepo    repository.UserRepository
 	gemini      *Gemini
 }
 
-func NewExplanationService(gemini *Gemini, expenseRepo repository.ExpenseRepository, groupRepo repository.GroupRepository) ExplanationService {
-	return &explanationService{expenseRepo: expenseRepo, groupRepo: groupRepo, gemini: gemini}
+func NewExplanationService(gemini *Gemini, expenseRepo repository.ExpenseRepository, groupRepo repository.GroupRepository, userRepo repository.UserRepository) ExplanationService {
+	return &explanationService{expenseRepo: expenseRepo, groupRepo: groupRepo, userRepo: userRepo, gemini: gemini}
 }
 
 const explainPrompt = `Unwise is an app where friends split bills. After each bill or payment it works out the fewest payments that settle everyone, so sometimes a person ends up paying someone they never shared a bill with. People find that confusing. Explain what this one entry did, so they can trust it.
@@ -80,6 +82,26 @@ func (s *explanationService) ExplainTransaction(ctx context.Context, transaction
 	for _, member := range members {
 		names[member.ID] = member.Name
 	}
+	// People who left still have a name.
+	for _, t := range transactions {
+		ids := []string{}
+		for _, payer := range t.Payers {
+			ids = append(ids, payer.UserID)
+		}
+		for _, split := range t.Splits {
+			ids = append(ids, split.UserID)
+		}
+		for _, id := range ids {
+			if names[id] != "" {
+				continue
+			}
+			user, err := s.userRepo.GetByID(ctx, id)
+			if err != nil {
+				return nil, apperrors.DatabaseError("getting user", err)
+			}
+			names[id] = user.Name
+		}
+	}
 
 	before, after := balancesAround(transactions, transactionID, expense.Currency)
 	result := &models.DebtExplanation{
@@ -124,7 +146,17 @@ func balancesAround(transactions []models.Transaction, targetID, currency string
 		if c := a.DateISO.Compare(b.DateISO); c != 0 {
 			return c
 		}
-		return a.CreatedAt.Compare(b.CreatedAt)
+		// Imported entries only have a date, so a bill counts as earlier than a payment for it.
+		if aBill, bBill := a.Category == models.TransactionCategoryExpense, b.Category == models.TransactionCategoryExpense; aBill != bBill {
+			if aBill {
+				return -1
+			}
+			return 1
+		}
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
 	})
 
 	before, after = make(map[string]float64), make(map[string]float64)
@@ -152,8 +184,8 @@ func debtEdges(settlements []models.Settlement, names map[string]string) []model
 	edges := make([]models.DebtEdge, 0, len(settlements))
 	for _, s := range settlements {
 		edges = append(edges, models.DebtEdge{
-			FromUser: models.UserInfo{ID: s.FromUserID, Name: nameOf(names, s.FromUserID)},
-			ToUser:   models.UserInfo{ID: s.ToUserID, Name: nameOf(names, s.ToUserID)},
+			FromUser: models.UserInfo{ID: s.FromUserID, Name: names[s.FromUserID]},
+			ToUser:   models.UserInfo{ID: s.ToUserID, Name: names[s.ToUserID]},
 			Amount:   s.Amount,
 			Currency: s.Currency,
 		})
@@ -161,28 +193,21 @@ func debtEdges(settlements []models.Settlement, names map[string]string) []model
 	return edges
 }
 
-func nameOf(names map[string]string, id string) string {
-	if name := names[id]; name != "" {
-		return name
-	}
-	return "Someone who left"
-}
-
 func describe(expense *models.Expense, names map[string]string) string {
 	var b strings.Builder
 	if expense.Category == models.TransactionCategoryExpense {
 		fmt.Fprintf(&b, "A bill for %q, %s in total.\n", expense.Description, formatMoney(expense.TotalAmount, expense.Currency))
 		for _, split := range expense.Splits {
-			fmt.Fprintf(&b, "- %s's share: %s\n", nameOf(names, split.UserID), formatMoney(split.Amount, expense.Currency))
+			fmt.Fprintf(&b, "- %s's share: %s\n", names[split.UserID], formatMoney(split.Amount, expense.Currency))
 		}
 		for _, payer := range expense.Payers {
-			fmt.Fprintf(&b, "- %s paid the restaurant or shop %s\n", nameOf(names, payer.UserID), formatMoney(payer.AmountPaid, expense.Currency))
+			fmt.Fprintf(&b, "- %s paid the restaurant or shop %s\n", names[payer.UserID], formatMoney(payer.AmountPaid, expense.Currency))
 		}
 		return b.String()
 	}
 	for _, payer := range expense.Payers {
 		for _, split := range expense.Splits {
-			fmt.Fprintf(&b, "%s paid %s back %s.\n", nameOf(names, payer.UserID), nameOf(names, split.UserID), formatMoney(split.Amount, expense.Currency))
+			fmt.Fprintf(&b, "%s paid %s back %s.\n", names[payer.UserID], names[split.UserID], formatMoney(split.Amount, expense.Currency))
 		}
 	}
 	return b.String()
@@ -208,9 +233,9 @@ func describeTotals(before, after map[string]float64, names map[string]string, c
 	for _, id := range ids {
 		was, is := total(before[id]), total(after[id])
 		if was == is {
-			fmt.Fprintf(&b, "- %s: %s (no change)\n", nameOf(names, id), is)
+			fmt.Fprintf(&b, "- %s: %s (no change)\n", names[id], is)
 		} else {
-			fmt.Fprintf(&b, "- %s: %s, now %s\n", nameOf(names, id), was, is)
+			fmt.Fprintf(&b, "- %s: %s, now %s\n", names[id], was, is)
 		}
 	}
 	return b.String()

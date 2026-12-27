@@ -153,9 +153,9 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 			TotalNetBalance: math.Round(legacyNet*RoundingFactor) / RoundingFactor,
 			TotalYouOwe:     math.Round(legacyOwe*RoundingFactor) / RoundingFactor,
 			TotalYouAreOwed: math.Round(legacyOwed*RoundingFactor) / RoundingFactor,
-			TotalBalances: totalBalances,
-			BalancesOwe:   oweBalances,
-			BalancesOwed:  owedBalances,
+			TotalBalances:   totalBalances,
+			BalancesOwe:     oweBalances,
+			BalancesOwed:    owedBalances,
 		},
 		Groups:         groups,
 		RecentActivity: recentActivity,
@@ -180,17 +180,14 @@ func (s *dashboardService) generateActionTextOptimized(expense models.Expense, u
 	netAmount := userPaidAmount - userShareAmount
 
 	switch expense.Category {
-	case models.TransactionCategoryPayment:
-		if expense.PaidByUserID != nil && *expense.PaidByUserID == userID {
-			return "You paid " + formatMoney(expense.TotalAmount, expense.Currency)
+	case models.TransactionCategoryPayment, models.TransactionCategoryRepayment:
+		switch {
+		case userPaidAmount > 0:
+			return "You paid " + formatMoney(userPaidAmount, expense.Currency)
+		case userShareAmount > 0:
+			return "You received " + formatMoney(userShareAmount, expense.Currency)
 		}
-		return "You received " + formatMoney(expense.TotalAmount, expense.Currency)
-
-	case models.TransactionCategoryRepayment:
-		if expense.PaidByUserID != nil && *expense.PaidByUserID == userID {
-			return "You repaid " + formatMoney(expense.TotalAmount, expense.Currency)
-		}
-		return "You received repayment of " + formatMoney(expense.TotalAmount, expense.Currency)
+		return "Between others"
 
 	case models.TransactionCategoryExpense:
 		if math.Abs(netAmount) < BalanceThreshold {

@@ -6,7 +6,9 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -204,10 +206,8 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 	for i, name := range csvMembers {
 		csvMembers[i] = strings.TrimSpace(name)
 	}
-	for _, csvMember := range csvMembers {
-		if _, ok := memberMapping[csvMember]; !ok {
-			return nil, apperrors.InvalidRequest(fmt.Sprintf("Member '%s' is not mapped", csvMember))
-		}
+	if err := checkMapping(csvMembers, memberMapping, group.Members); err != nil {
+		return nil, err
 	}
 
 	result := &SplitwiseImportResult{
@@ -371,61 +371,75 @@ func (s *importService) parseSplitwiseRow(record []string, memberNames []string,
 	}, nil
 }
 
-func (s *importService) importExpenseRow(ctx context.Context, repo repository.ExpenseRepository, groupID string, row SplitwiseRow, memberMapping map[string]string) error {
-	var payers []models.ExpensePayer
-	var splits []models.ExpenseSplit
+// checkMapping makes sure every name in the file ends up as its own person in the group.
+func checkMapping(csvMembers []string, memberMapping map[string]*string, members []models.User) error {
+	seenNames, seenIDs := make(map[string]bool), make(map[string]string)
+	for _, csvMember := range csvMembers {
+		if seenNames[csvMember] {
+			return apperrors.InvalidRequest(fmt.Sprintf("The file has two people called %q. Rename one of them and try again.", csvMember))
+		}
+		seenNames[csvMember] = true
 
-	expenseID := uuid.New().String()
-	totalOwed := 0.0
-	for _, balance := range row.Balances {
-		if balance < -AmountTolerance {
-			totalOwed += math.Abs(balance)
+		id, ok := memberMapping[csvMember]
+		if !ok {
+			return apperrors.InvalidRequest(fmt.Sprintf("Member '%s' is not mapped", csvMember))
+		}
+		if id == nil || *id == "" {
+			continue
+		}
+		if other := seenIDs[*id]; other != "" {
+			return apperrors.InvalidRequest(fmt.Sprintf("%q and %q are matched to the same person.", other, csvMember))
+		}
+		seenIDs[*id] = csvMember
+		if !slices.ContainsFunc(members, func(m models.User) bool { return m.ID == *id }) {
+			return apperrors.InvalidRequest(fmt.Sprintf("The person matched to %q is no longer in the group.", csvMember))
 		}
 	}
+	return nil
+}
 
-	// Splitwise only gives each person's net amount, so what the payers covered for
-	// themselves is divided between them.
-	payerCount := 0
+func (s *importService) importExpenseRow(ctx context.Context, repo repository.ExpenseRepository, groupID string, row SplitwiseRow, memberMapping map[string]string) error {
+	expenseID := uuid.New().String()
+	cents := func(amount float64) int { return int(math.Round(amount * RoundingFactor)) }
+
+	owed, lent, payerCount := 0, 0, 0
 	for _, balance := range row.Balances {
-		if balance > AmountTolerance {
+		if c := cents(balance); c > 0 {
+			lent += c
 			payerCount++
+		} else {
+			owed -= c
 		}
 	}
 	if payerCount == 0 {
 		return fmt.Errorf("skipped %q because nobody owes anything for it", row.Description)
 	}
-	payerShare := (row.Cost - totalOwed) / float64(payerCount)
+	// Splitwise only gives each person's net amount, so what the payers covered for
+	// themselves is divided between them. Everyone's net stays exactly as in the file.
+	ownShares := cents(row.Cost) - owed
+	if owed != lent || ownShares < 0 {
+		return fmt.Errorf("skipped %q because its amounts do not add up", row.Description)
+	}
 
-	for memberName, balance := range row.Balances {
-		userID, ok := memberMapping[memberName]
-		if !ok {
+	var payers []models.ExpensePayer
+	var splits []models.ExpenseSplit
+	addSplit := func(userID string, c int) {
+		if c > 0 {
+			splits = append(splits, models.ExpenseSplit{ID: uuid.New().String(), ExpenseID: expenseID, UserID: userID, Amount: float64(c) / RoundingFactor})
+		}
+	}
+	for _, memberName := range slices.Sorted(maps.Keys(row.Balances)) {
+		userID, c := memberMapping[memberName], cents(row.Balances[memberName])
+		if c <= 0 {
+			addSplit(userID, -c)
 			continue
 		}
-
-		if balance > AmountTolerance {
-			payers = append(payers, models.ExpensePayer{
-				ID:         uuid.New().String(),
-				ExpenseID:  expenseID,
-				UserID:     userID,
-				AmountPaid: balance + payerShare,
-			})
-
-			if payerShare > AmountTolerance {
-				splits = append(splits, models.ExpenseSplit{
-					ID:        uuid.New().String(),
-					ExpenseID: expenseID,
-					UserID:    userID,
-					Amount:    payerShare,
-				})
-			}
-		} else if balance < -AmountTolerance {
-			splits = append(splits, models.ExpenseSplit{
-				ID:        uuid.New().String(),
-				ExpenseID: expenseID,
-				UserID:    userID,
-				Amount:    math.Abs(balance),
-			})
+		share := ownShares / payerCount
+		if len(payers) < ownShares%payerCount {
+			share++
 		}
+		payers = append(payers, models.ExpensePayer{ID: uuid.New().String(), ExpenseID: expenseID, UserID: userID, AmountPaid: float64(c+share) / RoundingFactor})
+		addSplit(userID, share)
 	}
 
 	expense := &models.Expense{
@@ -441,7 +455,9 @@ func (s *importService) importExpenseRow(ctx context.Context, repo repository.Ex
 		Time:        "12:00",
 		Payers:      payers,
 	}
-	roundToCents(expense, splits)
+	if len(payers) == 1 {
+		expense.PaidByUserID = &payers[0].UserID
+	}
 
 	if err := repo.Create(ctx, expense); err != nil {
 		return fmt.Errorf("creating expense: %w", err)
@@ -485,16 +501,17 @@ func (s *importService) importPaymentRow(ctx context.Context, repo repository.Ex
 	}
 
 	expense := &models.Expense{
-		ID:          expenseID,
-		GroupID:     groupID,
-		TotalAmount: row.Cost,
-		Currency:    row.Currency,
-		Description: row.Description,
-		Type:        models.ExpenseTypeEqual,
-		Category:    models.TransactionCategoryPayment,
-		DateISO:     row.Date,
-		Date:        row.Date.Format("2006-01-02"),
-		Time:        "12:00",
+		ID:           expenseID,
+		GroupID:      groupID,
+		PaidByUserID: &payerID,
+		TotalAmount:  row.Cost,
+		Currency:     row.Currency,
+		Description:  row.Description,
+		Type:         models.ExpenseTypeEqual,
+		Category:     models.TransactionCategoryPayment,
+		DateISO:      row.Date,
+		Date:         row.Date.Format("2006-01-02"),
+		Time:         "12:00",
 	}
 
 	payer := models.ExpensePayer{

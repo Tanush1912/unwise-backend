@@ -507,10 +507,17 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		if payment.Amount <= 0 {
 			return nil, apperrors.InvalidAmount("Amount must be greater than zero.")
 		}
-		from, fromOK := names[payment.FromUserID]
-		to, toOK := names[payment.ToUserID]
-		if !fromOK || !toOK {
-			return nil, apperrors.NotGroupMember()
+		for _, id := range []string{payment.FromUserID, payment.ToUserID} {
+			if names[id] != "" {
+				continue
+			}
+			// Someone who left can still have a debt, for example after an old bill was
+			// corrected. The check against current debts below keeps everyone else out.
+			user, err := s.userRepo.GetByID(ctx, id)
+			if !mustBeOwed || err != nil {
+				return nil, apperrors.NotGroupMember()
+			}
+			names[id] = user.Name
 		}
 		if payment.FromUserID == payment.ToUserID {
 			return nil, apperrors.CannotSettleToSelf()
@@ -527,7 +534,7 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 			PaidByUserID: &payment.FromUserID,
 			TotalAmount:  payment.Amount,
 			Currency:     currency,
-			Description:  fmt.Sprintf("Payment from %s to %s", from, to),
+			Description:  fmt.Sprintf("Payment from %s to %s", names[payment.FromUserID], names[payment.ToUserID]),
 			Type:         models.ExpenseTypeEqual,
 			Category:     models.TransactionCategoryPayment,
 			DateISO:      now,
@@ -550,11 +557,13 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 			}
 			debts := settlementsFor(balances)
 			for _, e := range expenses {
-				if !slices.ContainsFunc(debts, func(d models.Settlement) bool {
+				i := slices.IndexFunc(debts, func(d models.Settlement) bool {
 					return d.FromUserID == *e.PaidByUserID && d.ToUserID == e.Splits[0].UserID && d.Currency == e.Currency && e.TotalAmount < d.Amount+BalanceThreshold
-				}) {
+				})
+				if i < 0 {
 					return apperrors.DebtsChanged()
 				}
+				debts[i].Amount -= e.TotalAmount
 			}
 		}
 		for i := range expenses {

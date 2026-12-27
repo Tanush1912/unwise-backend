@@ -62,7 +62,7 @@ func main() {
 	if err != nil {
 		logger.Fatal("Failed to create Gemini client", zap.Error(err))
 	}
-	explanationService := services.NewExplanationService(gemini, expenseRepo, groupRepo)
+	explanationService := services.NewExplanationService(gemini, expenseRepo, groupRepo, userRepo)
 	receiptService := services.NewReceiptService(gemini)
 	teaHandlers := handlers.NewTeaHandlers(services.NewTeaService(expenseRepo, groupRepo, gemini))
 

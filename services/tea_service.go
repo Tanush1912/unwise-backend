@@ -91,6 +91,9 @@ func computeAwards(transactions []models.Transaction, names map[string]string) [
 		return awards
 	}
 	add := func(key, title, stat string, userIDs ...string) {
+		if userIDs == nil {
+			userIDs = []string{} // The app expects a list, not null.
+		}
 		awards = append(awards, models.Award{Key: key, Title: title, Stat: stat, UserIDs: userIDs})
 	}
 
@@ -147,7 +150,7 @@ func computeAwards(transactions []models.Transaction, names map[string]string) [
 		}
 	}
 	if id, n, ok := winner(freeloads, minTeaBills); ok {
-		add("ghost", "Forgot their wallet", fmt.Sprintf("In on %.0f bills, paid for none", n), id)
+		add("ghost", "Forgot their wallet", fmt.Sprintf("In on %.0f bills, down as paying for none", n), id)
 	}
 	if id, amount, ok := winner(share, 0.01); ok && len(share) > 1 {
 		add("taste", "Expensive taste", fmt.Sprintf("Racked up %s of the tab", formatMoney(math.Round(amount*100)/100, currency)), id)
@@ -224,11 +227,11 @@ func (s *TeaService) Roast(ctx context.Context, groupID, userID string) (string,
 		if t.Category != models.TransactionCategoryExpense || listed == 30 {
 			continue
 		}
-		payer := "someone"
-		if ids := payersOf(&t, names); len(ids) > 0 {
-			payer = firstName(names[ids[0]])
+		payers := payersOf(&t, names)
+		for i, id := range payers {
+			payers[i] = firstName(names[id])
 		}
-		fmt.Fprintf(&bills, "- %q paid by %s\n", t.Expense.Description, payer)
+		fmt.Fprintf(&bills, "- %q paid by %s\n", t.Expense.Description, cmp.Or(strings.Join(payers, " and "), "someone"))
 		listed++
 	}
 

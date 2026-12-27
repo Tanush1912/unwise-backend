@@ -8,7 +8,7 @@ CREATE TABLE expense_payers (
 );
 
 ALTER TABLE expenses ALTER COLUMN paid_by_user_id DROP NOT NULL;
-ALTER TABLE expenses ALTER COLUMN type DROP CONSTRAINT expenses_type_check;
+ALTER TABLE expenses DROP CONSTRAINT expenses_type_check;
 ALTER TABLE expenses ADD CONSTRAINT expenses_type_check CHECK (type IN ('EQUAL', 'PERCENTAGE', 'ITEMIZED', 'EXACT_AMOUNT'));
 
 CREATE INDEX idx_expense_payers_expense_id ON expense_payers(expense_id);
