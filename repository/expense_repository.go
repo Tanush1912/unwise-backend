@@ -35,6 +35,7 @@ type ExpenseRepository interface {
 	CreatePayer(ctx context.Context, payer *models.ExpensePayer) error
 	DeletePayers(ctx context.Context, expenseID string) error
 	GetReceiptItems(ctx context.Context, expenseID string) ([]models.ReceiptItem, error)
+	GetReceiptItemsByGroup(ctx context.Context, groupID string) (map[string][]models.ReceiptItem, error)
 	Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error)
 	CreateReceiptItem(ctx context.Context, item *models.ReceiptItem) error
 	GetReceiptItemAssignments(ctx context.Context, receiptItemID string) ([]models.ReceiptItemAssignment, error)
@@ -332,6 +333,33 @@ func (r *expenseRepository) DeleteSplits(ctx context.Context, expenseID string) 
 		return fmt.Errorf("deleting expense splits: %w", err)
 	}
 	return nil
+}
+
+// GetReceiptItemsByGroup returns the items of all bills in a group by the ID of the bill, with only
+// what a phone needs to change a bill without a connection.
+func (r *expenseRepository) GetReceiptItemsByGroup(ctx context.Context, groupID string) (map[string][]models.ReceiptItem, error) {
+	rows, err := r.getQuerier().Query(ctx, `
+		SELECT i.expense_id, i.id, i.name, i.price::FLOAT8, ARRAY(SELECT a.user_id FROM receipt_item_assignments a WHERE a.receipt_item_id = i.id ORDER BY a.user_id)::TEXT[]
+		FROM receipt_items i JOIN expenses e ON e.id = i.expense_id
+		WHERE e.group_id = $1 ORDER BY i.expense_id, i.position, i.ctid`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("getting receipt items of group: %w", err)
+	}
+	items := map[string][]models.ReceiptItem{}
+	var item models.ReceiptItem
+	var people []string
+	if _, err := pgx.ForEachRow(rows, []any{&item.ExpenseID, &item.ID, &item.Name, &item.Price, &people}, func() error {
+		next := item
+		next.Assignments = []models.ReceiptItemAssignment{}
+		for _, person := range people {
+			next.Assignments = append(next.Assignments, models.ReceiptItemAssignment{ReceiptItemID: item.ID, UserID: person})
+		}
+		items[item.ExpenseID] = append(items[item.ExpenseID], next)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("reading receipt items of group: %w", err)
+	}
+	return items, nil
 }
 
 func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID string) ([]models.ReceiptItem, error) {

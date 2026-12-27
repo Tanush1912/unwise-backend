@@ -31,6 +31,10 @@ func (m *mockExpenseRepo) GetUserTotalBalance(ctx context.Context, userID string
 	return nil, nil, nil, nil
 }
 func (m *mockExpenseRepo) Create(ctx context.Context, expense *models.Expense) error { return nil }
+func (m *mockExpenseRepo) GetReceiptItemsByGroup(ctx context.Context, groupID string) (map[string][]models.ReceiptItem, error) {
+	return nil, nil
+}
+
 func (m *mockExpenseRepo) IsIDTaken(ctx context.Context, id, groupID string) (bool, error) {
 	return false, nil
 }
