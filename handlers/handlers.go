@@ -109,6 +109,7 @@ func (h *Handlers) RegisterRoutes(r chi.Router, addDue func(http.Handler) http.H
 		r.Delete("/{expenseID}", h.DeleteExpense)
 		r.Get("/{expenseID}/history", h.GetExpenseHistory)
 		r.Post("/{expenseID}/restore", h.RestoreExpense)
+		r.Post("/{expenseID}/set-aside", h.SetAsideExpense)
 		r.Get("/{expenseID}/comments", h.GetComments)
 		r.Post("/{expenseID}/comments", h.CreateComment)
 		r.Delete("/{expenseID}/comments/{commentID}", h.DeleteComment)

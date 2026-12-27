@@ -34,6 +34,7 @@ const (
 	CodeAlreadyFriends   ErrorCode = "CONFLICT_004"
 	CodeCannotSelfAction ErrorCode = "CONFLICT_005"
 	CodeTabChanged       ErrorCode = "CONFLICT_006"
+	CodeExpenseChanged   ErrorCode = "CONFLICT_007"
 
 	CodeBusinessError                 ErrorCode = "BUSINESS_001"
 	CodeOutstandingBalance            ErrorCode = "BUSINESS_002"
@@ -351,7 +352,7 @@ func DebtsChanged() *AppError {
 func ExpenseChanged() *AppError {
 	return &AppError{
 		Type:    ErrorTypeConflict,
-		Code:    CodeInvalidRequest,
+		Code:    CodeExpenseChanged,
 		Message: "Someone else changed this while you were editing. Open it again to see the latest version.",
 	}
 }

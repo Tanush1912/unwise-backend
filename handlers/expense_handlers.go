@@ -214,53 +214,36 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusCreated, expense)
 }
 
-func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserID(r)
-	if err != nil {
-		handleError(w, err)
-		return
-	}
-
-	expenseID := chi.URLParam(r, "expenseID")
-	if _, err := uuid.Parse(expenseID); err != nil {
-		handleError(w, apperrors.InvalidRequest("Invalid Expense ID format."))
-		return
-	}
-
+// readUpdate reads a changed version of an expense.
+func readUpdate(r *http.Request) (*models.Expense, []models.ExpenseSplit, error) {
 	var req UpdateExpenseRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		handleError(w, apperrors.InvalidRequest("Invalid request body. Please provide valid JSON."))
-		return
+		return nil, nil, apperrors.InvalidRequest("Invalid request body. Please provide valid JSON.")
 	}
 
 	// Pages opened before versions existed also split edited expenses wrongly, so they have to
 	// be reloaded.
 	if req.Version.IsZero() {
-		handleError(w, apperrors.PageOutdated())
-		return
+		return nil, nil, apperrors.PageOutdated()
 	}
 
 	if req.TotalAmount <= 0 {
-		handleError(w, apperrors.InvalidAmount("Total amount must be greater than zero."))
-		return
+		return nil, nil, apperrors.InvalidAmount("Total amount must be greater than zero.")
 	}
 
 	if req.Category != models.TransactionCategoryPayment && req.Category != models.TransactionCategoryRepayment {
 		desc := strings.TrimSpace(req.Description)
 		if desc == "" {
-			handleError(w, apperrors.MissingRequiredField("Description"))
-			return
+			return nil, nil, apperrors.MissingRequiredField("Description")
 		}
 		if utf8.RuneCountInString(desc) > services.MaxDescriptionLength {
-			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Keep the description under %d characters.", services.MaxDescriptionLength+1)))
-			return
+			return nil, nil, apperrors.InvalidRequest(fmt.Sprintf("Keep the description under %d characters.", services.MaxDescriptionLength+1))
 		}
 	}
 
 	if req.Category != models.TransactionCategoryPayment && req.Category != models.TransactionCategoryRepayment {
 		if len(req.Splits) == 0 {
-			handleError(w, apperrors.MissingRequiredField("Splits"))
-			return
+			return nil, nil, apperrors.MissingRequiredField("Splits")
 		}
 	}
 
@@ -303,13 +286,49 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		expense.ReceiptItems = receiptItems
 	}
 
-	expense, err = h.expenseService.Update(r.Context(), expenseID, userID, expense, req.Splits)
+	return expense, req.Splits, nil
+}
+
+func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+
+	expenseID := chi.URLParam(r, "expenseID")
+	if _, err := uuid.Parse(expenseID); err != nil {
+		handleError(w, apperrors.InvalidRequest("Invalid Expense ID format."))
+		return
+	}
+
+	expense, splits, err := readUpdate(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	expense, err = h.expenseService.Update(r.Context(), expenseID, userID, expense, splits)
 	if err != nil {
 		handleError(w, err)
 		return
 	}
 
 	respondJSON(w, http.StatusOK, expense)
+}
+
+// SetAsideExpense keeps a change in the history that someone made and then did not use.
+func (h *Handlers) SetAsideExpense(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	expense, splits, err := readUpdate(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	respond(w, success, h.expenseService.SetAside(r.Context(), chi.URLParam(r, "expenseID"), userID, expense, splits))
 }
 
 func (h *Handlers) DeleteExpense(w http.ResponseWriter, r *http.Request) {

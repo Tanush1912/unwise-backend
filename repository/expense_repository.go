@@ -449,7 +449,7 @@ func (r *expenseRepository) CreateReceiptItemAssignment(ctx context.Context, ass
 
 func (r *expenseRepository) GetTransactionsByGroupID(ctx context.Context, groupID string) ([]models.Transaction, error) {
 	query := `SELECT e.id, e.group_id, e.paid_by_user_id, e.total_amount, e.currency, e.description,
-	          e.receipt_image_url, e.type, e.category, e.tax, e.cgst, e.sgst, e.service_charge, e.explanation,
+	          e.receipt_image_url, e.type, e.category, e.tax, e.cgst, e.sgst, e.service_charge, e.adjustments, e.recurring_id, e.explanation,
 	          e.created_at, e.updated_at, e.transaction_timestamp, e.date_only::TEXT, e.time_only::TEXT,
 	          u.id, u.email, u.name, u.avatar_url, u.created_at, u.updated_at
 	          FROM expenses e
@@ -475,7 +475,7 @@ func (r *expenseRepository) GetTransactionsByGroupID(ctx context.Context, groupI
 		err := rows.Scan(
 			&t.ID, &t.GroupID, &t.PaidByUserID, &t.TotalAmount, &t.Currency,
 			&t.Expense.Description, &t.ReceiptImageURL, &t.Expense.Type, &t.Category,
-			&t.Tax, &t.CGST, &t.SGST, &t.ServiceCharge, &t.Explanation,
+			&t.Tax, &t.CGST, &t.SGST, &t.ServiceCharge, &t.Adjustments, &t.RecurringID, &t.Explanation,
 			&t.CreatedAt, &t.UpdatedAt, &t.DateISO, &t.Date, &t.Time,
 			&userID, &userEmail, &userName, &userAvatarURL,
 			&userCreatedAt, &userUpdatedAt,

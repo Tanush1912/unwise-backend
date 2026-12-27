@@ -25,6 +25,7 @@ type ExpenseService interface {
 	Update(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error)
 	Delete(ctx context.Context, expenseID, userID string) error
 	Restore(ctx context.Context, expenseID, userID string) (*models.Expense, error)
+	SetAside(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) error
 	History(ctx context.Context, expenseID, userID string) (*models.ExpenseHistory, error)
 	GroupHistory(ctx context.Context, groupID, userID string) (*models.ExpenseHistory, error)
 }
