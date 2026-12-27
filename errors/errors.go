@@ -360,7 +360,7 @@ func PageOutdated() *AppError {
 	return &AppError{
 		Type:    ErrorTypeConflict,
 		Code:    CodeInvalidRequest,
-		Message: "Unwise has moved. Open https://unwise.scaffold.workers.dev to edit this.",
+		Message: "This page is out of date. Close Unwise, open it again and try once more.",
 	}
 }
 
