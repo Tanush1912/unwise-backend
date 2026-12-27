@@ -31,6 +31,12 @@ func (m *mockExpenseRepo) GetUserTotalBalance(ctx context.Context, userID string
 	return nil, nil, nil, nil
 }
 func (m *mockExpenseRepo) Create(ctx context.Context, expense *models.Expense) error { return nil }
+func (m *mockExpenseRepo) IsIDTaken(ctx context.Context, id, groupID string) (bool, error) {
+	return false, nil
+}
+func (m *mockExpenseRepo) CloseTab(ctx context.Context, id, groupID string) (int, error) {
+	return 0, nil
+}
 func (m *mockExpenseRepo) Update(ctx context.Context, expense *models.Expense) (bool, error) {
 	return true, nil
 }
@@ -91,6 +97,19 @@ func (m *mockExpenseRepo) Search(ctx context.Context, userID, text string, limit
 	return nil, nil
 }
 
+func (m *mockExpenseRepo) AddHistory(ctx context.Context, event models.ExpenseEvent) error {
+	return nil
+}
+func (m *mockExpenseRepo) GetHistory(ctx context.Context, expenseID string) ([]models.ExpenseEvent, error) {
+	return nil, nil
+}
+func (m *mockExpenseRepo) GetGroupHistory(ctx context.Context, groupID string, limit int) ([]models.ExpenseEvent, error) {
+	return nil, nil
+}
+func (m *mockExpenseRepo) GetNames(ctx context.Context, userIDs []string) (map[string]string, error) {
+	return nil, nil
+}
+
 func (m *mockExpenseRepo) WithTx(tx database.Querier) repository.ExpenseRepository { return m }
 
 type mockGroupRepo struct{}
@@ -129,12 +148,18 @@ func (m *mockGroupRepo) ShowStory(ctx context.Context, groupID, from, to string)
 func (m *mockGroupRepo) SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error {
 	return nil
 }
+func (m *mockGroupRepo) GetBudget(ctx context.Context, groupID string) (*models.Budget, error) {
+	return nil, nil
+}
+func (m *mockGroupRepo) SetBudget(ctx context.Context, groupID string, budget *models.Budget) error {
+	return nil
+}
 func (m *mockGroupRepo) Lock(ctx context.Context, id string) error                     { return nil }
 func (m *mockGroupRepo) Delete(ctx context.Context, id string) error                   { return nil }
 func (m *mockGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {
 	return nil
 }
-func (m *mockGroupRepo) RemoveMember(ctx context.Context, groupID, userID string) error {
+func (m *mockGroupRepo) RemoveMember(ctx context.Context, groupID, userID string, wasThrownOut bool) error {
 	return nil
 }
 func (m *mockGroupRepo) GetMembers(ctx context.Context, groupID string) ([]models.User, error) {

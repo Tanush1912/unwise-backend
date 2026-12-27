@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -244,6 +245,17 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 		txGroupRepo := s.groupRepo.WithTx(q)
 		txUserRepo := s.userRepo.WithTx(q)
 		txExpenseRepo := s.expenseRepo.WithTx(q)
+		// Checked again under the lock: someone can have joined as one of these guests.
+		if err := txGroupRepo.Lock(ctx, groupID); err != nil {
+			return fmt.Errorf("locking group: %w", err)
+		}
+		members, err := txGroupRepo.GetMembers(ctx, groupID)
+		if err != nil {
+			return fmt.Errorf("getting members: %w", err)
+		}
+		if err := checkMapping(csvMembers, memberMapping, members); err != nil {
+			return err
+		}
 		resolvedMapping := make(map[string]string)
 
 		for csvMember, userIDPtr := range memberMapping {
@@ -271,14 +283,14 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 
 		for i, row := range rows {
 			if strings.ToLower(row.Category) == "payment" {
-				err := s.importPaymentRow(ctx, txExpenseRepo, groupID, row, resolvedMapping)
+				err := s.importPaymentRow(ctx, txExpenseRepo, groupID, userID, row, resolvedMapping)
 				if err != nil {
 					result.Errors = append(result.Errors, fmt.Sprintf("Row %d: %v", i+2, err))
 					continue
 				}
 				result.ImportedPayments++
 			} else {
-				err := s.importExpenseRow(ctx, txExpenseRepo, groupID, row, resolvedMapping)
+				err := s.importExpenseRow(ctx, txExpenseRepo, groupID, userID, row, resolvedMapping)
 				if err != nil {
 					result.Errors = append(result.Errors, fmt.Sprintf("Row %d: %v", i+2, err))
 					continue
@@ -292,6 +304,9 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 
 	if err != nil {
 		zap.L().Error("Failed to import Splitwise CSV", zap.Error(err))
+		if appErr := (*apperrors.AppError)(nil); errors.As(err, &appErr) {
+			return nil, appErr
+		}
 		return nil, apperrors.DatabaseError("importing CSV", err)
 	}
 
@@ -398,7 +413,7 @@ func checkMapping(csvMembers []string, memberMapping map[string]*string, members
 	return nil
 }
 
-func (s *importService) importExpenseRow(ctx context.Context, repo repository.ExpenseRepository, groupID string, row SplitwiseRow, memberMapping map[string]string) error {
+func (s *importService) importExpenseRow(ctx context.Context, repo repository.ExpenseRepository, groupID, importerID string, row SplitwiseRow, memberMapping map[string]string) error {
 	expenseID := uuid.New().String()
 	cents := func(amount float64) int { return int(math.Round(amount * RoundingFactor)) }
 
@@ -475,10 +490,10 @@ func (s *importService) importExpenseRow(ctx context.Context, repo repository.Ex
 		}
 	}
 
-	return nil
+	return recordChange(ctx, repo, "added", importerID, expense, nil, versionOf(expense, splits))
 }
 
-func (s *importService) importPaymentRow(ctx context.Context, repo repository.ExpenseRepository, groupID string, row SplitwiseRow, memberMapping map[string]string) error {
+func (s *importService) importPaymentRow(ctx context.Context, repo repository.ExpenseRepository, groupID, importerID string, row SplitwiseRow, memberMapping map[string]string) error {
 	expenseID := uuid.New().String()
 
 	var payerID, receiverID string
@@ -540,5 +555,6 @@ func (s *importService) importPaymentRow(ctx context.Context, repo repository.Ex
 		return fmt.Errorf("creating payment split: %w", err)
 	}
 
-	return nil
+	expense.Payers = []models.ExpensePayer{payer}
+	return recordChange(ctx, repo, "added", importerID, expense, nil, versionOf(expense, []models.ExpenseSplit{split}))
 }

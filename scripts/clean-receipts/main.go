@@ -1,5 +1,5 @@
-// Deletes receipt photos that no bill uses, which are left behind when someone scans a receipt
-// and does not save it. Only lists them unless started with -delete.
+// Deletes photos that nothing uses: receipts that someone scanned and did not save, and memories
+// of groups that are gone. Only lists them unless started with -delete.
 package main
 
 import (
@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	bucket = "receipts"
+	bucket         = "receipts"
+	memoriesBucket = "memories"
 	// minAge protects receipts that someone is still working on, even if they left the page open
 	// for days.
 	minAge = 7 * 24 * time.Hour
@@ -34,6 +35,7 @@ type photo struct {
 }
 
 type bill struct {
+	ID          string    `json:"id"`
 	SplitMethod string    `json:"type"`
 	Photo       *string   `json:"receipt_image_url"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -97,10 +99,10 @@ func (c client) call(method, path string, body, result any) error {
 }
 
 // all reads every page. A missing page would make photos look unused, so any error stops the run.
-func all[T any](page func(offset int) ([]T, error)) ([]T, error) {
+func all[T any](page func(before []T) ([]T, error)) ([]T, error) {
 	var result []T
 	for {
-		items, err := page(len(result))
+		items, err := page(result)
 		if err != nil {
 			return nil, err
 		}
@@ -109,6 +111,64 @@ func all[T any](page func(offset int) ([]T, error)) ([]T, error) {
 		}
 		result = append(result, items...)
 	}
+}
+
+// unusedMemories returns the photos of bills and groups that are gone for good.
+func (c client) unusedMemories(now time.Time) ([]string, error) {
+	list := func(prefix string) ([]photo, error) {
+		return all(func(before []photo) (page []photo, err error) {
+			err = c.call(http.MethodPost, "/storage/v1/object/list/"+memoriesBucket, map[string]any{
+				"prefix": prefix, "limit": pageSize, "offset": len(before), "sortBy": map[string]string{"column": "name", "order": "asc"},
+			}, &page)
+			return page, err
+		})
+	}
+	// Every group has its own folder.
+	folders, err := list("")
+	if err != nil {
+		return nil, fmt.Errorf("listing memories: %w", err)
+	}
+	result := []string{}
+	for _, folder := range folders {
+		files, err := list(folder.Name)
+		if err != nil {
+			return nil, fmt.Errorf("listing memories: %w", err)
+		}
+		rows, err := all(func(before []struct{ ID string }) (page []struct{ ID string }, err error) {
+			after := ""
+			if len(before) > 0 {
+				after = "&id=gt." + before[len(before)-1].ID
+			}
+			err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/memory_photos?select=id&group_id=eq.%s&order=id&limit=%d%s", folder.Name, pageSize, after), nil, &page)
+			return page, err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("listing photos of memories: %w", err)
+		}
+		used := map[string]bool{}
+		for _, row := range rows {
+			used[row.ID] = true
+		}
+		for _, file := range files {
+			if !used[strings.TrimSuffix(file.Name, "_small")] && now.Sub(file.CreatedAt) >= minAge {
+				result = append(result, folder.Name+"/"+file.Name)
+			}
+		}
+	}
+	return result, nil
+}
+
+func (c client) delete(bucket string, names []string) error {
+	for len(names) > 0 {
+		batch := names[:min(len(names), 100)]
+		names = names[len(batch):]
+		var deleted []photo
+		if err := c.call(http.MethodDelete, "/storage/v1/object/"+bucket, map[string]any{"prefixes": batch}, &deleted); err != nil {
+			return fmt.Errorf("deleting photos: %w", err)
+		}
+		log.Printf("deleted %d from %s", len(deleted), bucket)
+	}
+	return nil
 }
 
 func main() {
@@ -120,21 +180,41 @@ func main() {
 	}
 
 	// Photos first: one that is attached to a bill in between is then still seen as used.
-	photos, err := all(func(offset int) (page []photo, err error) {
+	photos, err := all(func(before []photo) (page []photo, err error) {
 		err = c.call(http.MethodPost, "/storage/v1/object/list/"+bucket, map[string]any{
-			"prefix": "", "limit": pageSize, "offset": offset, "sortBy": map[string]string{"column": "name", "order": "asc"},
+			"prefix": "", "limit": pageSize, "offset": len(before), "sortBy": map[string]string{"column": "name", "order": "asc"},
 		}, &page)
 		return page, err
 	})
 	if err != nil {
 		log.Fatal("listing photos: ", err)
 	}
-	bills, err := all(func(offset int) (page []bill, err error) {
-		err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/expenses?select=type,receipt_image_url,created_at&order=id&limit=%d&offset=%d", pageSize, offset), nil, &page)
+	bills, err := all(func(before []bill) (page []bill, err error) {
+		// Counting from the start would skip a bill whenever an earlier one is deleted meanwhile.
+		after := ""
+		if len(before) > 0 {
+			after = "&id=gt." + before[len(before)-1].ID
+		}
+		err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/expenses?select=id,type,receipt_image_url,created_at&order=id&limit=%d%s", pageSize, after), nil, &page)
 		return page, err
 	})
 	if err != nil {
 		log.Fatal("listing bills: ", err)
+	}
+	// A deleted bill can be put back, and then needs its photo.
+	deleted, err := all(func(before []struct{ ID, Photo string }) (page []struct{ ID, Photo string }, err error) {
+		after := ""
+		if len(before) > 0 {
+			after = "&id=gt." + before[len(before)-1].ID
+		}
+		err = c.call(http.MethodGet, fmt.Sprintf("/rest/v1/expense_history?select=id,photo:before->>receipt_image_url&action=eq.deleted&before->>receipt_image_url=not.is.null&order=id&limit=%d%s", pageSize, after), nil, &page)
+		return page, err
+	})
+	if err != nil {
+		log.Fatal("listing deleted bills: ", err)
+	}
+	for _, d := range deleted {
+		bills = append(bills, bill{ID: d.ID, Photo: &d.Photo})
 	}
 	if len(bills) == 0 {
 		log.Fatal("found no bills at all, which cannot be right")
@@ -146,19 +226,21 @@ func main() {
 		size += p.Metadata.Size
 	}
 	log.Printf("%d photos, %d bills, %d photos unused (%d MB)", len(photos), len(bills), len(names), size>>20)
+	memories, err := c.unusedMemories(time.Now())
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("%d files of memories unused", len(memories))
 	if !*shouldDelete {
-		for _, name := range names {
+		for _, name := range append(names, memories...) {
 			fmt.Println(name)
 		}
 		return
 	}
-	for len(names) > 0 {
-		batch := names[:min(len(names), 100)]
-		names = names[len(batch):]
-		var deleted []photo
-		if err := c.call(http.MethodDelete, "/storage/v1/object/"+bucket, map[string]any{"prefixes": batch}, &deleted); err != nil {
-			log.Fatal("deleting photos: ", err)
-		}
-		log.Printf("deleted %d", len(deleted))
+	if err := c.delete(bucket, names); err != nil {
+		log.Fatal(err)
+	}
+	if err := c.delete(memoriesBucket, memories); err != nil {
+		log.Fatal(err)
 	}
 }

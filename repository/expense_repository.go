@@ -22,6 +22,8 @@ type ExpenseRepository interface {
 	GetUserBalanceInGroup(ctx context.Context, groupID, userID string) (float64, error)
 	GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error)
 	Create(ctx context.Context, expense *models.Expense) error
+	IsIDTaken(ctx context.Context, id, groupID string) (bool, error)
+	CloseTab(ctx context.Context, id, groupID string) (version int, err error)
 	Update(ctx context.Context, expense *models.Expense) (bool, error)
 	GetExplanation(ctx context.Context, id, key string) (string, error)
 	UpdateExplanation(ctx context.Context, id, explanation, key string) error
@@ -44,6 +46,10 @@ type ExpenseRepository interface {
 	GetGroupMemberBalances(ctx context.Context, groupID string) (map[string]map[string]float64, error)
 	GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error)
 	GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error)
+	AddHistory(ctx context.Context, event models.ExpenseEvent) error
+	GetHistory(ctx context.Context, expenseID string) ([]models.ExpenseEvent, error)
+	GetGroupHistory(ctx context.Context, groupID string, limit int) ([]models.ExpenseEvent, error)
+	GetNames(ctx context.Context, userIDs []string) (map[string]string, error)
 	WithTx(tx database.Querier) ExpenseRepository
 }
 
@@ -70,14 +76,14 @@ func (r *expenseRepository) getQuerier() database.Querier {
 func (r *expenseRepository) GetByID(ctx context.Context, id string) (*models.Expense, error) {
 	var expense models.Expense
 	query := `SELECT id, group_id, paid_by_user_id, total_amount, currency, description, 
-	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, explanation, created_at, updated_at, 
+	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, adjustments, recurring_id, explanation, created_at, updated_at, 
 	          transaction_timestamp, date_only::TEXT, time_only::TEXT
 	          FROM expenses WHERE id = $1`
 
 	err := r.getQuerier().QueryRow(ctx, query, id).Scan(
 		&expense.ID, &expense.GroupID, &expense.PaidByUserID, &expense.TotalAmount, &expense.Currency,
 		&expense.Description, &expense.ReceiptImageURL, &expense.Type, &expense.Category,
-		&expense.Tax, &expense.CGST, &expense.SGST, &expense.ServiceCharge, &expense.Explanation,
+		&expense.Tax, &expense.CGST, &expense.SGST, &expense.ServiceCharge, &expense.Adjustments, &expense.RecurringID, &expense.Explanation,
 		&expense.CreatedAt, &expense.UpdatedAt, &expense.DateISO, &expense.Date, &expense.Time,
 	)
 	if err != nil {
@@ -180,6 +186,33 @@ func (r *expenseRepository) GetByGroupID(ctx context.Context, groupID string) ([
 	return expenses, nil
 }
 
+// IsIDTaken reports whether another group has a tab, a suggestion or a deleted expense with this
+// ID. Its own expense will need it, and its history can be found by it.
+func (r *expenseRepository) IsIDTaken(ctx context.Context, id, groupID string) (isTaken bool, err error) {
+	err = r.getQuerier().QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM tabs WHERE id = $1 AND group_id <> $2)
+		    OR EXISTS (SELECT 1 FROM suggestions WHERE id = $1 AND group_id <> $2)
+		    OR EXISTS (SELECT 1 FROM expense_history WHERE expense_id = $1 AND group_id <> $2)`, id, groupID).Scan(&isTaken)
+	if err != nil {
+		return false, fmt.Errorf("checking expense ID: %w", err)
+	}
+	return isTaken, nil
+}
+
+// CloseTab closes the tab that an expense is made from, if it is one, and returns its version. Locking it first keeps out taps that arrive at the same moment.
+func (r *expenseRepository) CloseTab(ctx context.Context, id, groupID string) (version int, err error) {
+	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM tabs WHERE id = $1 AND group_id = $2 FOR UPDATE`, id, groupID); err != nil {
+		return 0, fmt.Errorf("locking tab: %w", err)
+	}
+	if _, err := r.getQuerier().Exec(ctx, `UPDATE tabs SET closed_at = NOW() WHERE id = $1 AND group_id = $2 AND closed_at IS NULL`, id, groupID); err != nil {
+		return 0, fmt.Errorf("closing tab: %w", err)
+	}
+	if err := r.getQuerier().QueryRow(ctx, tabVersion, id).Scan(&version); err != nil {
+		return 0, fmt.Errorf("getting tab version: %w", err)
+	}
+	return version, nil
+}
+
 func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense) error {
 	category := expense.Category
 	if category == "" {
@@ -187,13 +220,13 @@ func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense)
 	}
 
 	query := `INSERT INTO expenses (id, group_id, paid_by_user_id, total_amount, currency, description,
-	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, created_at, updated_at, transaction_timestamp, date_only, time_only)
-	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW(), $14, $15, $16)`
+	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, created_at, updated_at, transaction_timestamp, date_only, time_only, adjustments, recurring_id)
+	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW(), $14, $15, $16, $17, $18)`
 
 	_, err := r.getQuerier().Exec(ctx, query,
 		expense.ID, expense.GroupID, expense.PaidByUserID, expense.TotalAmount, expense.Currency,
 		expense.Description, expense.ReceiptImageURL, expense.Type, category,
-		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time,
+		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time, expense.Adjustments, expense.RecurringID,
 	)
 	if err != nil {
 		return fmt.Errorf("creating expense: %w", err)
@@ -206,14 +239,14 @@ func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense)
 	query := `UPDATE expenses SET total_amount = $1, description = $2, 
 	          receipt_image_url = $3, type = $4, category = $5, 
 	          tax = $6, cgst = $7, sgst = $8, service_charge = $9, transaction_timestamp = $10, date_only = $11, time_only = $12, currency = $13,
-	          paid_by_user_id = $14, updated_at = NOW()
+	          paid_by_user_id = $14, adjustments = $17, updated_at = NOW()
 	          WHERE id = $15 AND updated_at = $16`
 
 	tag, err := r.getQuerier().Exec(ctx, query,
 		expense.TotalAmount, expense.Description, expense.ReceiptImageURL,
 		expense.Type, expense.Category,
 		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time,
-		expense.Currency, expense.PaidByUserID, expense.ID, expense.UpdatedAt,
+		expense.Currency, expense.PaidByUserID, expense.ID, expense.UpdatedAt, expense.Adjustments,
 	)
 	if err != nil {
 		return false, fmt.Errorf("updating expense: %w", err)
@@ -303,7 +336,9 @@ func (r *expenseRepository) DeleteSplits(ctx context.Context, expenseID string) 
 
 func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID string) ([]models.ReceiptItem, error) {
 	query := `SELECT id, expense_id, name, price, created_at
-	          FROM receipt_items WHERE expense_id = $1`
+	          FROM receipt_items WHERE expense_id = $1
+	          -- Older items all have the same position and time, so their place in the table has to do.
+	          ORDER BY position, ctid`
 
 	rows, err := r.getQuerier().Query(ctx, query, expenseID)
 	if err != nil {
@@ -364,10 +399,10 @@ func (r *expenseRepository) GetReceiptItems(ctx context.Context, expenseID strin
 }
 
 func (r *expenseRepository) CreateReceiptItem(ctx context.Context, item *models.ReceiptItem) error {
-	query := `INSERT INTO receipt_items (id, expense_id, name, price, created_at)
-	          VALUES ($1, $2, $3, $4, NOW())`
+	query := `INSERT INTO receipt_items (id, expense_id, name, price, position, created_at)
+	          VALUES ($1, $2, $3, $4, $5, NOW())`
 
-	_, err := r.getQuerier().Exec(ctx, query, item.ID, item.ExpenseID, item.Name, item.Price)
+	_, err := r.getQuerier().Exec(ctx, query, item.ID, item.ExpenseID, item.Name, item.Price, item.Position)
 	if err != nil {
 		return fmt.Errorf("creating receipt item: %w", err)
 	}

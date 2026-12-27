@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -57,6 +58,11 @@ func (s *LinkService) FriendCode(ctx context.Context, userID string, reset bool)
 		return "", apperrors.DatabaseError("getting friend link", err)
 	}
 	return code, nil
+}
+
+// GroupByCode is for code that acts on a group before its page is shown.
+func (s *LinkService) GroupByCode(ctx context.Context, code string) (string, error) {
+	return s.groupByCode(ctx, code)
 }
 
 func (s *LinkService) groupByCode(ctx context.Context, code string) (string, error) {
@@ -119,6 +125,10 @@ func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.Sha
 		bill := models.SharedBill{
 			ID: t.ID, Description: t.Expense.Description, Amount: t.TotalAmount, Currency: t.Currency, Date: t.Date,
 			IsPayment: t.Category != models.TransactionCategoryExpense, PaidBy: []string{}, Shares: map[string]float64{},
+		}
+		// A payment's own text can hold the address of someone without a name.
+		if bill.IsPayment && len(t.Payers) > 0 && len(t.Splits) > 0 {
+			bill.Description = fmt.Sprintf("Payment from %s to %s", person(t.Payers[0].UserID).Name, person(t.Splits[0].UserID).Name)
 		}
 		for _, payer := range t.Payers {
 			bill.PaidBy = append(bill.PaidBy, payer.UserID)
@@ -211,6 +221,9 @@ func (s *LinkService) JoinGroup(ctx context.Context, code, userID, email, name, 
 	}
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		groupRepo := s.groupRepo.WithTx(q)
+		if err := groupRepo.Lock(ctx, groupID); err != nil {
+			return apperrors.DatabaseError("locking group", err)
+		}
 		if err := groupRepo.AddMember(ctx, groupID, userID); err != nil {
 			return apperrors.DatabaseError("joining group", err)
 		}

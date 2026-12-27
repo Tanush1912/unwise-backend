@@ -69,11 +69,17 @@ func main() {
 
 	wrappedHandlers := handlers.NewWrappedHandlers(services.NewWrappedService(expenseRepo, groupRepo, rateService))
 
+	budgetHandlers := handlers.NewBudgetHandlers(services.NewBudgetService(expenseRepo, groupRepo, rateService))
+
 	linkService := services.NewLinkService(repository.NewLinkRepository(db), groupRepo, userRepo, expenseRepo, friendRepo, userService, db)
 	linkHandlers := handlers.NewLinkHandlers(linkService)
 	tabHandlers := handlers.NewTabHandlers(services.NewTabService(repository.NewTabRepository(db), groupRepo, linkService, gemini))
 
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
+
+	memoryHandlers := handlers.NewMemoryHandlers(services.NewMemoryService(repository.NewMemoryRepository(db), expenseRepo, groupRepo, storageService, cfg.SupabaseMemoriesBucket))
+
+	recurringHandlers := handlers.NewRecurringHandlers(services.NewRecurringService(repository.NewRecurringRepository(db), expenseRepo, groupRepo, db), linkService.GroupByCode)
 
 	authMiddleware := authmiddleware.NewAuthMiddleware(cfg.SupabaseJWTSecret, cfg.SupabaseURL)
 
@@ -100,7 +106,7 @@ func main() {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(authmiddleware.ClientIP)
 	r.Use(authmiddleware.ZapLogger(logger))
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(60 * time.Second))
@@ -129,7 +135,7 @@ func main() {
 	r.Route("/api/public", func(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(httprate.LimitByIP(services.PublicRateLimit, 1*time.Minute))
-			linkHandlers.RegisterPublicRoutes(r)
+			linkHandlers.RegisterPublicRoutes(r, recurringHandlers.AddDue)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(httprate.LimitByIP(services.TabRateLimit, 1*time.Minute))
@@ -139,9 +145,9 @@ func main() {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(authMiddleware.Authenticate)
-		r.Use(httprate.LimitByIP(services.GeneralRateLimit, 1*time.Minute))
+		r.Use(limitByUser(services.GeneralRateLimit))
 		r.Group(func(r chi.Router) {
-			r.Use(httprate.LimitByIP(services.AIRateLimit, 1*time.Minute))
+			r.Use(limitByUser(services.AIRateLimit))
 			r.Post("/scan-receipt", h.ScanReceipt)
 			r.Post("/groups/{groupID}/assign-items", h.AssignItems)
 			r.Post("/expenses/explain", h.ExplainTransaction)
@@ -153,10 +159,13 @@ func main() {
 		r.Get("/groups/{groupID}/wrapped", wrappedHandlers.Get)
 		r.Post("/groups/{groupID}/wrapped", wrappedHandlers.AnswerTrip)
 		r.Post("/groups/{groupID}/wrapped/show", wrappedHandlers.Show)
-		h.RegisterRoutes(r)
+		h.RegisterRoutes(r, recurringHandlers.AddDue)
 		importHandlers.RegisterRoutes(r)
 		linkHandlers.RegisterRoutes(r)
 		tabHandlers.RegisterRoutes(r)
+		budgetHandlers.RegisterRoutes(r.With(recurringHandlers.AddDue))
+		memoryHandlers.RegisterRoutes(r)
+		recurringHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})
 
@@ -186,4 +195,12 @@ func main() {
 	}
 
 	logger.Info("Server exited")
+}
+
+// limitByUser does not count addresses: everyone at a table shares one.
+func limitByUser(perMinute int) func(http.Handler) http.Handler {
+	return httprate.Limit(perMinute, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+		userID, _ := authmiddleware.GetUserID(r.Context())
+		return userID, nil
+	}))
 }

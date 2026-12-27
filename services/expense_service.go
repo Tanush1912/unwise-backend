@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"unwise-backend/database"
 	apperrors "unwise-backend/errors"
@@ -23,6 +24,9 @@ type ExpenseService interface {
 	Create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error)
 	Update(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error)
 	Delete(ctx context.Context, expenseID, userID string) error
+	Restore(ctx context.Context, expenseID, userID string) (*models.Expense, error)
+	History(ctx context.Context, expenseID, userID string) (*models.ExpenseHistory, error)
+	GroupHistory(ctx context.Context, groupID, userID string) (*models.ExpenseHistory, error)
 }
 
 type expenseService struct {
@@ -77,6 +81,11 @@ func (s *expenseService) GetByGroupID(ctx context.Context, groupID, userID strin
 }
 
 func (s *expenseService) Create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error) {
+	return s.create(ctx, userID, expense, splits, "added", nil)
+}
+
+// create accepts people who have left when they were on the expense before.
+func (s *expenseService) create(ctx context.Context, userID string, expense *models.Expense, splits []models.ExpenseSplit, action string, before *models.Expense) (*models.Expense, error) {
 	if err := RequireGroupMembership(ctx, s.groupRepo, expense.GroupID, userID); err != nil {
 		return nil, err
 	}
@@ -92,6 +101,10 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		return existing, nil
 	} else if !apperrors.IsNotFoundError(err) {
 		return nil, apperrors.DatabaseError("getting expense", err)
+	} else if isTaken, err := s.expenseRepo.IsIDTaken(ctx, expense.ID, expense.GroupID); err != nil {
+		return nil, apperrors.DatabaseError("checking expense ID", err)
+	} else if isTaken {
+		return nil, apperrors.InvalidRequest("Invalid expense ID.")
 	}
 
 	if expense.DateISO.IsZero() {
@@ -131,50 +144,21 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
 		return nil, err
 	}
-	if err := s.checkParticipants(ctx, expense, splits, nil); err != nil {
+	if err := checkAdjustments(expense); err != nil {
 		return nil, err
 	}
 	roundToCents(expense, splits)
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
-		txRepo := s.expenseRepo.WithTx(q)
-		if err := txRepo.Create(ctx, expense); err != nil {
-			return apperrors.DatabaseError("creating expense", err)
-		}
-
-		for i := range expense.Payers {
-			expense.Payers[i].ID = uuid.New().String()
-			expense.Payers[i].ExpenseID = expense.ID
-			if err := txRepo.CreatePayer(ctx, &expense.Payers[i]); err != nil {
-				return apperrors.DatabaseError("creating expense payer", err)
-			}
-		}
-
-		for i := range splits {
-			splits[i].ID = uuid.New().String()
-			splits[i].ExpenseID = expense.ID
-			if err := txRepo.CreateSplit(ctx, &splits[i]); err != nil {
-				return apperrors.DatabaseError("creating expense split", err)
-			}
-		}
-
-		for i := range expense.ReceiptItems {
-			expense.ReceiptItems[i].ID = uuid.New().String()
-			expense.ReceiptItems[i].ExpenseID = expense.ID
-			if err := txRepo.CreateReceiptItem(ctx, &expense.ReceiptItems[i]); err != nil {
-				return apperrors.DatabaseError("creating receipt item", err)
-			}
-			for j := range expense.ReceiptItems[i].Assignments {
-				expense.ReceiptItems[i].Assignments[j].ID = uuid.New().String()
-				expense.ReceiptItems[i].Assignments[j].ReceiptItemID = expense.ReceiptItems[i].ID
-				if err := txRepo.CreateReceiptItemAssignment(ctx, &expense.ReceiptItems[i].Assignments[j]); err != nil {
-					return apperrors.DatabaseError("creating receipt item assignment", err)
-				}
-			}
-		}
-		return nil
+		return s.insert(ctx, q, userID, expense, splits, action, before)
 	})
 
+	if apperrors.IsDuplicateError(err) {
+		// Someone else saved this tab or suggestion at the same moment.
+		if existing, getErr := s.expenseRepo.GetByID(ctx, expense.ID); getErr == nil && existing.GroupID == expense.GroupID {
+			return existing, nil
+		}
+	}
 	if err != nil {
 		zap.L().Error("Failed to create expense transactionally", zap.String("group_id", expense.GroupID), zap.Error(err))
 		return nil, err
@@ -182,6 +166,63 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 
 	zap.L().Info("Expense created successfully", zap.String("expense_id", expense.ID), zap.String("group_id", expense.GroupID), zap.Float64("amount", expense.TotalAmount))
 	return s.expenseRepo.GetByID(ctx, expense.ID)
+}
+
+// insert saves a new expense that has been checked. Must run in a transaction.
+func (s *expenseService) insert(ctx context.Context, q database.Querier, userID string, expense *models.Expense, splits []models.ExpenseSplit, action string, before *models.Expense) error {
+	txRepo := s.expenseRepo.WithTx(q)
+	// Keeps people from joining or leaving until the expense is saved.
+	groupRepo := s.groupRepo.WithTx(q)
+	if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
+		return apperrors.DatabaseError("locking group", err)
+	}
+	if err := checkParticipants(ctx, groupRepo, expense, splits, before); err != nil {
+		return err
+	}
+	// Together with the expense, so a tab can never stay open after it has been paid.
+	version, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
+	if err != nil {
+		return apperrors.DatabaseError("closing tab", err)
+	}
+	if expense.TabVersion != nil && *expense.TabVersion != version {
+		return apperrors.TabChanged()
+	}
+	if err := txRepo.Create(ctx, expense); err != nil {
+		return apperrors.DatabaseError("creating expense", err)
+	}
+
+	for i := range expense.Payers {
+		expense.Payers[i].ID = uuid.New().String()
+		expense.Payers[i].ExpenseID = expense.ID
+		if err := txRepo.CreatePayer(ctx, &expense.Payers[i]); err != nil {
+			return apperrors.DatabaseError("creating expense payer", err)
+		}
+	}
+
+	for i := range splits {
+		splits[i].ID = uuid.New().String()
+		splits[i].ExpenseID = expense.ID
+		if err := txRepo.CreateSplit(ctx, &splits[i]); err != nil {
+			return apperrors.DatabaseError("creating expense split", err)
+		}
+	}
+
+	for i := range expense.ReceiptItems {
+		expense.ReceiptItems[i].ID = uuid.New().String()
+		expense.ReceiptItems[i].Position = i
+		expense.ReceiptItems[i].ExpenseID = expense.ID
+		if err := txRepo.CreateReceiptItem(ctx, &expense.ReceiptItems[i]); err != nil {
+			return apperrors.DatabaseError("creating receipt item", err)
+		}
+		for j := range expense.ReceiptItems[i].Assignments {
+			expense.ReceiptItems[i].Assignments[j].ID = uuid.New().String()
+			expense.ReceiptItems[i].Assignments[j].ReceiptItemID = expense.ReceiptItems[i].ID
+			if err := txRepo.CreateReceiptItemAssignment(ctx, &expense.ReceiptItems[i].Assignments[j]); err != nil {
+				return apperrors.DatabaseError("creating receipt item assignment", err)
+			}
+		}
+	}
+	return recordChange(ctx, txRepo, action, userID, expense, nil, versionOf(expense, splits))
 }
 
 func (s *expenseService) Update(ctx context.Context, expenseID, userID string, expense *models.Expense, splits []models.ExpenseSplit) (*models.Expense, error) {
@@ -222,8 +263,12 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 		expense.Time = existingExpense.Time
 	}
 
+	// Pages from before discounts and taxes had their own items would silently drop them.
+	if expense.Type == models.ExpenseTypeItemized && len(expense.ReceiptItems) > 0 && expense.Adjustments == nil && len(existingExpense.Adjustments) > 0 {
+		return nil, apperrors.PageOutdated()
+	}
 	if len(expense.ReceiptItems) == 0 && expense.Type == models.ExpenseTypeItemized {
-		expense.ReceiptItems = existingExpense.ReceiptItems
+		expense.ReceiptItems, expense.Adjustments = existingExpense.ReceiptItems, existingExpense.Adjustments
 	}
 
 	if len(expense.Payers) == 0 {
@@ -245,14 +290,31 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
 		return nil, err
 	}
-	if err := s.checkParticipants(ctx, expense, splits, existingExpense); err != nil {
+	if err := checkAdjustments(expense); err != nil {
 		return nil, err
 	}
 	roundToCents(expense, splits)
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
+		groupRepo := s.groupRepo.WithTx(q)
+		if err := groupRepo.Lock(ctx, expense.GroupID); err != nil {
+			return apperrors.DatabaseError("locking group", err)
+		}
+		// Read again under the lock: a guest on this bill can have joined since.
+		existing, err := txRepo.GetByID(ctx, expenseID)
+		if apperrors.IsNotFoundError(err) {
+			return apperrors.ExpenseNotFound()
+		} else if err != nil {
+			return apperrors.DatabaseError("getting expense", err)
+		}
+		expense.RecurringID = existing.RecurringID
+		if err := checkParticipants(ctx, groupRepo, expense, splits, existing); err != nil {
+			return err
+		}
 
+		// The version check below makes sure that this is still what the bill was.
+		before := versionOf(existing, existing.Splits)
 		if updated, err := txRepo.Update(ctx, expense); err != nil {
 			return apperrors.DatabaseError("updating expense", err)
 		} else if !updated {
@@ -289,6 +351,7 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 
 		for i := range expense.ReceiptItems {
 			expense.ReceiptItems[i].ID = uuid.New().String()
+			expense.ReceiptItems[i].Position = i
 			expense.ReceiptItems[i].ExpenseID = expenseID
 			if err := txRepo.CreateReceiptItem(ctx, &expense.ReceiptItems[i]); err != nil {
 				return apperrors.DatabaseError("creating receipt item", err)
@@ -301,7 +364,7 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 				}
 			}
 		}
-		return nil
+		return recordChange(ctx, txRepo, "edited", userID, expense, before, versionOf(expense, splits))
 	})
 
 	if err != nil {
@@ -359,19 +422,38 @@ func (s *expenseService) Delete(ctx context.Context, expenseID, userID string) e
 		return err
 	}
 
-	if err := s.expenseRepo.Delete(ctx, expenseID); err != nil {
+	err = s.db.WithTx(ctx, func(q database.Querier) error { return s.deleteAndRecord(ctx, q, expense, userID) })
+	if err != nil {
 		zap.L().Error("Failed to delete expense record", zap.String("expense_id", expenseID), zap.Error(err))
-		return apperrors.DatabaseError("deleting expense", err)
+		return err
 	}
 
 	zap.L().Info("Expense deleted successfully", zap.String("expense_id", expenseID))
 	return nil
 }
 
+const maxAdjustments = 50
+
+func checkAdjustments(expense *models.Expense) error {
+	if len(expense.Adjustments) > maxAdjustments {
+		return apperrors.InvalidRequest("This bill has too many discounts and taxes.")
+	}
+	for _, a := range expense.Adjustments {
+		isKnown := a.Kind == "discount" || a.Kind == "charge" || a.Kind == "tax"
+		// Written so that it also refuses NaN.
+		isValid := a.Amount >= 0 && a.Amount <= 1e12 && (a.Percent == nil || *a.Percent >= 0 && *a.Percent <= 1000)
+		isOnBill := !slices.ContainsFunc(a.Items, func(i int) bool { return i < 0 || i >= len(expense.ReceiptItems) })
+		if !isKnown || !isValid || !isOnBill || utf8.RuneCountInString(a.Name) > MaxDescriptionLength {
+			return apperrors.InvalidRequest("One of the discounts or taxes is not valid.")
+		}
+	}
+	return nil
+}
+
 // checkParticipants stops money from being recorded against people outside the group.
 // People who left can stay on an expense they were already part of.
-func (s *expenseService) checkParticipants(ctx context.Context, expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
-	members, err := s.groupRepo.GetMembers(ctx, expense.GroupID)
+func checkParticipants(ctx context.Context, groupRepo repository.GroupRepository, expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
+	members, err := groupRepo.GetMembers(ctx, expense.GroupID)
 	if err != nil {
 		return apperrors.DatabaseError("getting group members", err)
 	}

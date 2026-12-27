@@ -12,7 +12,6 @@ const (
 )
 
 const (
-	MinDescriptionLength = 3
 	MaxDescriptionLength = 100
 	MinGroupNameLength   = 2
 	MaxGroupNameLength   = 50

@@ -61,6 +61,25 @@ type DefaultSplit struct {
 	MemberIDs []string           `json:"member_ids"`
 }
 
+// Budget is what a group plans to spend between two dates, both included.
+type Budget struct {
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency"`
+	From     string  `json:"from"`
+	To       string  `json:"to"`
+	// CountsEarlier includes bills from before the trip, such as a villa booked in advance.
+	CountsEarlier bool `json:"counts_earlier"`
+}
+
+type BudgetStatus struct {
+	Budget
+	Spent float64 `json:"spent"`
+	// Days is what was spent on each date.
+	Days map[string]float64 `json:"days"`
+	// IsEstimate means that other currencies were added at today's rates.
+	IsEstimate bool `json:"is_estimate"`
+}
+
 type TransactionCategory string
 
 const (
@@ -102,6 +121,118 @@ type Expense struct {
 	Splits          []ExpenseSplit      `json:"splits,omitempty"`
 	Payers          []ExpensePayer      `json:"payers,omitempty"`
 	ReceiptItems    []ReceiptItem       `json:"receipt_items,omitempty"`
+	Adjustments     []Adjustment        `json:"adjustments,omitempty"`
+	// RecurringID is set on bills that repeat or repeated.
+	RecurringID *string `json:"recurring_id,omitempty"`
+	// TabVersion is which version of the live tab this expense was made from.
+	TabVersion *int `json:"-"`
+}
+
+// ExpenseVersion is a whole bill at one moment. Lists of people are lists and not maps, because
+// someone who takes over a guest's place can then be on one twice.
+type ExpenseVersion struct {
+	Description     string              `json:"description"`
+	Amount          float64             `json:"amount"`
+	Currency        string              `json:"currency"`
+	DateISO         time.Time           `json:"date_iso"`
+	Date            string              `json:"date"`
+	Time            string              `json:"time"`
+	Type            ExpenseType         `json:"split_method"`
+	Category        TransactionCategory `json:"category"`
+	Payers          []VersionShare      `json:"payers"`
+	Splits          []VersionShare      `json:"splits"`
+	Items           []VersionItem       `json:"items"`
+	Adjustments     []Adjustment        `json:"adjustments"`
+	Tax             float64             `json:"tax"`
+	CGST            float64             `json:"cgst"`
+	SGST            float64             `json:"sgst"`
+	ServiceCharge   float64             `json:"service_charge"`
+	ReceiptImageURL *string             `json:"receipt_image_url"`
+	RecurringID     *string             `json:"recurring_id,omitempty"`
+}
+
+// Expense makes a new bill that looks like this version.
+func (v *ExpenseVersion) Expense(id, groupID string) (*Expense, []ExpenseSplit) {
+	expense := &Expense{
+		ID: id, GroupID: groupID, Description: v.Description, TotalAmount: v.Amount, Currency: v.Currency,
+		DateISO: v.DateISO, Date: v.Date, Time: v.Time, Type: v.Type, Category: v.Category, ReceiptImageURL: v.ReceiptImageURL,
+		Tax: v.Tax, CGST: v.CGST, SGST: v.SGST, ServiceCharge: v.ServiceCharge, Adjustments: v.Adjustments, RecurringID: v.RecurringID,
+	}
+	for _, p := range v.Payers {
+		expense.Payers = append(expense.Payers, ExpensePayer{UserID: p.UserID, AmountPaid: p.Amount})
+	}
+	splits := []ExpenseSplit{}
+	for _, share := range v.Splits {
+		splits = append(splits, ExpenseSplit{UserID: share.UserID, Amount: share.Amount, Percentage: share.Percentage, Shares: share.Shares})
+	}
+	for _, item := range v.Items {
+		line := ReceiptItem{Name: item.Name, Price: item.Price}
+		for _, person := range item.People {
+			line.Assignments = append(line.Assignments, ReceiptItemAssignment{UserID: person})
+		}
+		expense.ReceiptItems = append(expense.ReceiptItems, line)
+	}
+	return expense, splits
+}
+
+// RecurringBill is a bill that is added again every week, month or year.
+type RecurringBill struct {
+	ID       string          `json:"id"`
+	GroupID  string          `json:"-"`
+	UserID   string          `json:"user_id"`
+	Every    string          `json:"every"`
+	StartOn  time.Time       `json:"start_on"`
+	NextOn   time.Time       `json:"next_on"`
+	TimeZone string          `json:"-"`
+	Bill     *ExpenseVersion `json:"bill"`
+	Problem  string          `json:"problem"`
+}
+
+type VersionShare struct {
+	UserID     string   `json:"user_id"`
+	Amount     float64  `json:"amount"`
+	Percentage *float64 `json:"percentage,omitempty"`
+	Shares     *float64 `json:"shares,omitempty"`
+}
+
+type VersionItem struct {
+	Name   string   `json:"name"`
+	Price  float64  `json:"price"`
+	People []string `json:"people"`
+}
+
+type ExpenseEvent struct {
+	ID        string          `json:"id"`
+	ExpenseID string          `json:"expense_id"`
+	GroupID   string          `json:"-"`
+	UserID    string          `json:"user_id"`
+	Action    string          `json:"action"`
+	Before    *ExpenseVersion `json:"before,omitempty"`
+	After     *ExpenseVersion `json:"after,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+type ExpenseHistory struct {
+	GroupID string `json:"group_id"`
+	// Exists is false for a deleted bill.
+	Exists bool `json:"exists"`
+	// CreatedAt is all that is known about bills from before there was a history.
+	CreatedAt *time.Time        `json:"created_at,omitempty"`
+	Events    []ExpenseEvent    `json:"events"`
+	Names     map[string]string `json:"names"`
+}
+
+// Adjustment is a discount, charge or tax on a bill.
+type Adjustment struct {
+	// Kind is "discount", "charge" or "tax".
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// Amount is never negative. A discount lowers the bill.
+	Amount float64 `json:"amount"`
+	// Percent is set when a person entered one, and then decides the amount.
+	Percent *float64 `json:"percent,omitempty"`
+	// Items are positions on the bill. Nil means all of them.
+	Items []int `json:"items"`
 }
 
 type ExpensePayer struct {
@@ -142,6 +273,7 @@ type ReceiptItem struct {
 	ExpenseID   string                  `json:"expense_id" db:"expense_id"`
 	Name        string                  `json:"name" db:"name"`
 	Price       float64                 `json:"price" db:"price"`
+	Position    int                     `json:"-" db:"position"`
 	CreatedAt   time.Time               `json:"created_at" db:"created_at"`
 	Assignments []ReceiptItemAssignment `json:"assignments,omitempty"`
 }
@@ -186,15 +318,16 @@ type Settlement struct {
 }
 
 type ReceiptParseResult struct {
-	Items            []ReceiptItemData `json:"items"`
-	Subtotal         float64           `json:"subtotal"`
-	Tax              float64           `json:"tax"`
-	CGST             float64           `json:"cgst"`
-	SGST             float64           `json:"sgst"`
-	ServiceCharge    float64           `json:"service_charge"`
-	Total            float64           `json:"total"`
-	PricesIncludeTax bool              `json:"prices_include_tax"`
-	Currency         string            `json:"currency"`
+	Items         []ReceiptItemData `json:"items"`
+	Adjustments   []Adjustment      `json:"adjustments"`
+	Subtotal      float64           `json:"subtotal"`
+	Tax           float64           `json:"tax"`
+	CGST          float64           `json:"cgst"`
+	SGST          float64           `json:"sgst"`
+	ServiceCharge float64           `json:"service_charge"`
+	Total         float64           `json:"total"`
+	Currency      string            `json:"currency"`
+	Place         string            `json:"place"`
 }
 
 type ReceiptItemData struct {
@@ -363,6 +496,21 @@ type WrappedLine struct {
 	Amount float64 `json:"amount"`
 }
 
+// Memory is what people want to remember about a bill.
+type Memory struct {
+	Place  string        `json:"place"`
+	Note   string        `json:"note"`
+	Photos []MemoryPhoto `json:"photos"`
+}
+
+type MemoryPhoto struct {
+	ID     string `json:"id"`
+	UserID string `json:"user_id"`
+	// These links stop working after a day.
+	URL      string `json:"url"`
+	ThumbURL string `json:"thumb_url"`
+}
+
 // SharedGroup is what anyone with a group's link can see, without signing in. It must never
 // contain email addresses, receipts or comments.
 type SharedGroup struct {
@@ -429,12 +577,18 @@ type Tab struct {
 	Tiles    []TabTile      `json:"tiles"`
 	Latest   []TabTap       `json:"latest"`
 	People   []SharedMember `json:"people"`
+	// Version goes up with every tap and every removal, so moving a drink counts as a change.
+	Version int `json:"version"`
+	// Recent holds the IDs of the latest requests that are already in the counts.
+	Recent []string `json:"recent"`
 }
 
 type TabTile struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Emoji string `json:"emoji"`
+	// Kind is "food" or "drink".
+	Kind string `json:"kind"`
 	// Counts holds how many each person had, by user ID.
 	Counts map[string]int `json:"counts"`
 }

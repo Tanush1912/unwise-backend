@@ -18,6 +18,8 @@ type GroupRepository interface {
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
 	SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error
+	GetBudget(ctx context.Context, groupID string) (*models.Budget, error)
+	SetBudget(ctx context.Context, groupID string, budget *models.Budget) error
 	GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error)
 	SetTripAnswer(ctx context.Context, groupID string, isOver bool) error
 	GetShownStory(ctx context.Context, groupID string) (from, to string, shownAt time.Time, err error)
@@ -25,7 +27,7 @@ type GroupRepository interface {
 	Lock(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	AddMember(ctx context.Context, groupID, userID string) error
-	RemoveMember(ctx context.Context, groupID, userID string) error
+	RemoveMember(ctx context.Context, groupID, userID string, wasThrownOut bool) error
 	GetMembers(ctx context.Context, groupID string) ([]models.User, error)
 	IsMember(ctx context.Context, groupID, userID string) (bool, error)
 	GetCommonGroups(ctx context.Context, userID1, userID2 string) ([]models.Group, error)
@@ -196,7 +198,8 @@ func (r *groupRepository) UpdateDefaultCurrency(ctx context.Context, groupID str
 	return nil
 }
 
-// Lock holds back other settlements and new expenses in the group until the transaction ends.
+// Lock holds back other settlements, new expenses and changes of members in the group until the
+// transaction ends.
 func (r *groupRepository) Lock(ctx context.Context, id string) error {
 	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM groups WHERE id = $1 FOR UPDATE`, id); err != nil {
 		return fmt.Errorf("locking group: %w", err)
@@ -205,6 +208,13 @@ func (r *groupRepository) Lock(ctx context.Context, id string) error {
 }
 
 func (r *groupRepository) Delete(ctx context.Context, id string) error {
+	// Messages outlive a deleted expense, so that it can be put back, but not its group.
+	if _, err := r.getQuerier().Exec(ctx, `
+		DELETE FROM comments WHERE expense_id IN (
+			SELECT id FROM expenses WHERE group_id = $1 UNION SELECT expense_id FROM expense_history WHERE group_id = $1
+		)`, id); err != nil {
+		return fmt.Errorf("deleting messages: %w", err)
+	}
 	query := `DELETE FROM groups WHERE id = $1`
 
 	_, err := r.getQuerier().Exec(ctx, query, id)
@@ -226,12 +236,25 @@ func (r *groupRepository) AddMember(ctx context.Context, groupID, userID string)
 	return nil
 }
 
-func (r *groupRepository) RemoveMember(ctx context.Context, groupID, userID string) error {
-	query := `DELETE FROM group_members WHERE group_id = $1 AND user_id = $2`
-
-	_, err := r.getQuerier().Exec(ctx, query, groupID, userID)
-	if err != nil {
-		return fmt.Errorf("removing member from group: %w", err)
+// RemoveMember also takes back what the person had on the open tab. Someone who was thrown out
+// knows the group's link, so it stops working. Must run in a transaction.
+func (r *groupRepository) RemoveMember(ctx context.Context, groupID, userID string, wasThrownOut bool) error {
+	// Waits for taps that are being saved, so that those are taken back too.
+	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM tabs WHERE group_id = $1 AND closed_at IS NULL FOR UPDATE`, groupID); err != nil {
+		return fmt.Errorf("locking tab: %w", err)
+	}
+	queries := []string{
+		`UPDATE tab_taps SET removed_by = 'left:' || id, removed_at = NOW()
+		 WHERE user_id = $2 AND removed_by IS NULL AND tab_id IN (SELECT id FROM tabs WHERE group_id = $1 AND closed_at IS NULL)`,
+		`DELETE FROM group_members WHERE group_id = $1 AND user_id = $2`,
+	}
+	if wasThrownOut {
+		queries = append(queries, `UPDATE groups SET link_code = NULL WHERE id = $1 AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND NOT is_placeholder)`)
+	}
+	for _, query := range queries {
+		if _, err := r.getQuerier().Exec(ctx, query, groupID, userID); err != nil {
+			return fmt.Errorf("removing member from group: %w", err)
+		}
 	}
 	return nil
 }
@@ -282,6 +305,23 @@ func (r *groupRepository) SetDefaultSplit(ctx context.Context, groupID string, s
 	query := `UPDATE groups SET default_split = $1 WHERE id = $2`
 	if _, err := r.getQuerier().Exec(ctx, query, split, groupID); err != nil {
 		return fmt.Errorf("setting default split: %w", err)
+	}
+	return nil
+}
+
+// GetBudget returns nil when the group has none.
+func (r *groupRepository) GetBudget(ctx context.Context, groupID string) (*models.Budget, error) {
+	var budget *models.Budget
+	if err := r.getQuerier().QueryRow(ctx, `SELECT budget FROM groups WHERE id = $1`, groupID).Scan(&budget); err != nil {
+		return nil, fmt.Errorf("getting budget: %w", err)
+	}
+	return budget, nil
+}
+
+// SetBudget clears it when the budget is nil.
+func (r *groupRepository) SetBudget(ctx context.Context, groupID string, budget *models.Budget) error {
+	if _, err := r.getQuerier().Exec(ctx, `UPDATE groups SET budget = $1 WHERE id = $2`, budget, groupID); err != nil {
+		return fmt.Errorf("setting budget: %w", err)
 	}
 	return nil
 }

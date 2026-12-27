@@ -21,8 +21,10 @@ type Config struct {
 	SupabaseStorageURL        string
 	SupabaseGroupPhotosBucket string
 	SupabaseUserAvatarsBucket string
-	AllowedOrigins            []string
-	MaxBodySize               int64 
+	// SupabaseMemoriesBucket has to be private.
+	SupabaseMemoriesBucket string
+	AllowedOrigins         []string
+	MaxBodySize            int64
 }
 
 func Load() (*Config, error) {
@@ -41,7 +43,7 @@ func Load() (*Config, error) {
 		allowedOrigins = []string{"*"}
 	}
 
-	maxBodySize := int64(1 * 1024 * 1024) 
+	maxBodySize := int64(1 * 1024 * 1024)
 	if sizeStr := os.Getenv("MAX_BODY_SIZE"); sizeStr != "" {
 		if size, err := strconv.ParseInt(sizeStr, 10, 64); err == nil {
 			maxBodySize = size
@@ -60,6 +62,7 @@ func Load() (*Config, error) {
 		SupabaseStorageURL:        getEnv("SUPABASE_STORAGE_URL", ""),
 		SupabaseGroupPhotosBucket: getEnv("SUPABASE_GROUP_PHOTOS_BUCKET", "group-photos"),
 		SupabaseUserAvatarsBucket: getEnv("SUPABASE_USER_AVATARS_BUCKET", "user-avatars"),
+		SupabaseMemoriesBucket:    getEnv("SUPABASE_MEMORIES_BUCKET", "memories"),
 		AllowedOrigins:            allowedOrigins,
 		MaxBodySize:               maxBodySize,
 	}, nil

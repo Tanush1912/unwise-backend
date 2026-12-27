@@ -36,7 +36,10 @@ type CreateExpenseRequest struct {
 	PaidByUserID    *string                    `json:"paid_by_user_id,omitempty"`
 	Splits          []models.ExpenseSplit      `json:"splits"`
 	ReceiptItems    []ReceiptItemRequest       `json:"receipt_items,omitempty"`
+	Adjustments     []models.Adjustment        `json:"adjustments,omitempty"`
 	Date            *time.Time                 `json:"date,omitempty"`
+	// Leave it out to save the expense even if the live tab has changed.
+	TabVersion *int `json:"tab_version,omitempty"`
 }
 
 type ReceiptItemRequest struct {
@@ -62,6 +65,7 @@ type UpdateExpenseRequest struct {
 	PaidByUserID    *string                    `json:"paid_by_user_id,omitempty"`
 	Splits          []models.ExpenseSplit      `json:"splits"`
 	ReceiptItems    []ReceiptItemRequest       `json:"receipt_items,omitempty"`
+	Adjustments     []models.Adjustment        `json:"adjustments,omitempty"`
 	Date            *time.Time                 `json:"date,omitempty"`
 }
 
@@ -141,8 +145,8 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 			handleError(w, apperrors.MissingRequiredField("Description"))
 			return
 		}
-		if len(desc) < services.MinDescriptionLength || len(desc) > services.MaxDescriptionLength {
-			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Description must be between %d and %d characters.", services.MinDescriptionLength, services.MaxDescriptionLength)))
+		if utf8.RuneCountInString(desc) > services.MaxDescriptionLength {
+			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Keep the description under %d characters.", services.MaxDescriptionLength+1)))
 			return
 		}
 	}
@@ -166,8 +170,10 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		CGST:            req.CGST,
 		SGST:            req.SGST,
 		ServiceCharge:   req.ServiceCharge,
+		Adjustments:     req.Adjustments,
 		Payers:          req.Payers,
 		PaidByUserID:    req.PaidByUserID,
+		TabVersion:      req.TabVersion,
 	}
 
 	if req.Date != nil {
@@ -245,8 +251,8 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 			handleError(w, apperrors.MissingRequiredField("Description"))
 			return
 		}
-		if len(desc) < services.MinDescriptionLength || len(desc) > services.MaxDescriptionLength {
-			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Description must be between %d and %d characters.", services.MinDescriptionLength, services.MaxDescriptionLength)))
+		if utf8.RuneCountInString(desc) > services.MaxDescriptionLength {
+			handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Keep the description under %d characters.", services.MaxDescriptionLength+1)))
 			return
 		}
 	}
@@ -269,6 +275,7 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		CGST:            req.CGST,
 		SGST:            req.SGST,
 		ServiceCharge:   req.ServiceCharge,
+		Adjustments:     req.Adjustments,
 		Payers:          req.Payers,
 		PaidByUserID:    req.PaidByUserID,
 	}
@@ -342,4 +349,34 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 	}
 	results, err := h.expenseService.Search(r.Context(), userID, text, maxSearchResults)
 	respond(w, results, err)
+}
+
+func (h *Handlers) GetExpenseHistory(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	history, err := h.expenseService.History(r.Context(), chi.URLParam(r, "expenseID"), userID)
+	respond(w, history, err)
+}
+
+func (h *Handlers) GetGroupHistory(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	history, err := h.expenseService.GroupHistory(r.Context(), chi.URLParam(r, "groupID"), userID)
+	respond(w, history, err)
+}
+
+func (h *Handlers) RestoreExpense(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	expense, err := h.expenseService.Restore(r.Context(), chi.URLParam(r, "expenseID"), userID)
+	respond(w, expense, err)
 }

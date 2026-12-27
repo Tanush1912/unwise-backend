@@ -33,6 +33,7 @@ const (
 	CodeAlreadyMember    ErrorCode = "CONFLICT_003"
 	CodeAlreadyFriends   ErrorCode = "CONFLICT_004"
 	CodeCannotSelfAction ErrorCode = "CONFLICT_005"
+	CodeTabChanged       ErrorCode = "CONFLICT_006"
 
 	CodeBusinessError                 ErrorCode = "BUSINESS_001"
 	CodeOutstandingBalance            ErrorCode = "BUSINESS_002"
@@ -125,6 +126,14 @@ func InvalidRequest(message string) *AppError {
 		Type:    ErrorTypeBadRequest,
 		Code:    CodeInvalidRequest,
 		Message: message,
+	}
+}
+
+func TabChanged() *AppError {
+	return &AppError{
+		Type:    ErrorTypeConflict,
+		Code:    CodeTabChanged,
+		Message: "The tab changed after you got the bill.",
 	}
 }
 
@@ -351,7 +360,7 @@ func PageOutdated() *AppError {
 	return &AppError{
 		Type:    ErrorTypeConflict,
 		Code:    CodeInvalidRequest,
-		Message: "Unwise has moved. Open https://unwise.scaffold.workers.dev to edit this.",
+		Message: "This page is out of date. Close Unwise, open it again and try once more.",
 	}
 }
 

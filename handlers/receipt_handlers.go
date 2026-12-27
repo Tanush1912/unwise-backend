@@ -56,6 +56,7 @@ func (h *Handlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 	response := map[string]interface{}{
 		"receipt_image_url": imageURL,
 		"items":             result.Items,
+		"adjustments":       result.Adjustments,
 		"subtotal":          result.Subtotal,
 		"tax":               result.Tax,
 		"cgst":              result.CGST,
@@ -63,6 +64,7 @@ func (h *Handlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 		"service_charge":    result.ServiceCharge,
 		"total":             result.Total,
 		"currency":          result.Currency,
+		"place":             result.Place,
 	}
 
 	respondJSON(w, http.StatusOK, response)
