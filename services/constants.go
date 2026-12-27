@@ -21,4 +21,6 @@ const (
 const (
 	GeneralRateLimit = 500
 	AIRateLimit      = 8
+	// PublicRateLimit applies to pages that work without signing in.
+	PublicRateLimit = 60
 )

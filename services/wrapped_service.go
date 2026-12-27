@@ -21,10 +21,11 @@ const (
 	// minQuietDays is the shortest silence that can mean a trip is over.
 	minQuietDays = 4
 	// surelyOverDays is a silence so long that asking would be silly.
-	surelyOverDays = 30
-	maxWrappedDays = 8
-	topWrappedDays = 5
-	maxReceiptRows = 6
+	surelyOverDays  = 30
+	maxWrappedDays  = 8
+	topWrappedDays  = 5
+	maxReceiptRows  = 6
+	shownStoryLasts = 14 * 24 * time.Hour
 )
 
 type WrappedService struct {
@@ -35,6 +36,68 @@ type WrappedService struct {
 
 func NewWrappedService(expenseRepo repository.ExpenseRepository, groupRepo repository.GroupRepository, rates *RateService) *WrappedService {
 	return &WrappedService{expenseRepo: expenseRepo, groupRepo: groupRepo, rates: rates}
+}
+
+// GetOffer returns the story this group should be offered now, if any: one that a member showed
+// to everyone, or the story of a trip that has just ended.
+func (s *WrappedService) GetOffer(ctx context.Context, groupID, userID string) (*models.Wrapped, error) {
+	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
+		return nil, err
+	}
+	from, to, shownAt, err := s.groupRepo.GetShownStory(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting shown story", err)
+	}
+	if time.Since(shownAt) < shownStoryLasts {
+		wrapped, err := s.Get(ctx, groupID, userID, from, to)
+		if err != nil {
+			return nil, err
+		}
+		if wrapped.WrappedFacts != nil {
+			wrapped.Offer, wrapped.OfferKey = "ready", shownAt.UTC().Format(time.RFC3339)
+			return wrapped, nil
+		}
+	}
+
+	wrapped, err := s.Get(ctx, groupID, userID, "", "")
+	if err != nil || wrapped.WrappedFacts == nil {
+		return wrapped, err
+	}
+	transactions, err := s.expenseRepo.GetTransactionsByGroupID(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting transactions", err)
+	}
+	isOver, answeredAt, err := s.groupRepo.GetTripAnswer(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting trip answer", err)
+	}
+	wrapped.Offer, wrapped.OfferKey = wrappedOffer(billsBetween(transactions, "", ""), isSettled(transactions), isOver, answeredAt, time.Now()), wrapped.To
+	return wrapped, nil
+}
+
+// Show offers the story of these dates to everyone in the group.
+func (s *WrappedService) Show(ctx context.Context, groupID, userID, from, to string) error {
+	wrapped, err := s.Get(ctx, groupID, userID, from, to)
+	if err != nil {
+		return err
+	}
+	if wrapped.WrappedFacts == nil {
+		return apperrors.InvalidRequest("There are too few bills in these dates.")
+	}
+	if err := s.groupRepo.ShowStory(ctx, groupID, from, to); err != nil {
+		return apperrors.DatabaseError("showing story", err)
+	}
+	return nil
+}
+
+func billsBetween(transactions []models.Transaction, from, to string) []models.Transaction {
+	bills := []models.Transaction{}
+	for _, t := range transactions {
+		if t.Category == models.TransactionCategoryExpense && t.TotalAmount > 0 && (from == "" || t.Date >= from) && (to == "" || t.Date <= to) {
+			bills = append(bills, t)
+		}
+	}
+	return bills
 }
 
 // Get tells the story between two dates, or of everything when they are empty.
@@ -56,22 +119,10 @@ func (s *WrappedService) Get(ctx context.Context, groupID, userID, from, to stri
 		return nil, apperrors.DatabaseError("getting transactions", err)
 	}
 
-	bills := []models.Transaction{}
-	for _, t := range transactions {
-		if t.Category == models.TransactionCategoryExpense && t.TotalAmount > 0 && (from == "" || t.Date >= from) && (to == "" || t.Date <= to) {
-			bills = append(bills, t)
-		}
-	}
+	bills := billsBetween(transactions, from, to)
 	wrapped := &models.Wrapped{Bills: len(bills)}
 	if len(bills) < minWrappedBills {
 		return wrapped, nil
-	}
-	if from == "" && to == "" {
-		isOver, answeredAt, err := s.groupRepo.GetTripAnswer(ctx, groupID)
-		if err != nil {
-			return nil, apperrors.DatabaseError("getting trip answer", err)
-		}
-		wrapped.Offer = wrappedOffer(bills, isSettled(transactions), isOver, answeredAt, time.Now())
 	}
 
 	currency := bills[0].Currency

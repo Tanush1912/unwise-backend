@@ -1,0 +1,6 @@
+ALTER TABLE groups DROP COLUMN IF EXISTS link_code;
+ALTER TABLE users DROP COLUMN IF EXISTS friend_code;
+DROP TABLE IF EXISTS suggestions;
+ALTER TABLE groups DROP COLUMN IF EXISTS story_from;
+ALTER TABLE groups DROP COLUMN IF EXISTS story_to;
+ALTER TABLE groups DROP COLUMN IF EXISTS story_shown_at;

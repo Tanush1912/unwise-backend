@@ -1,0 +1,281 @@
+package services
+
+import (
+	"context"
+	"crypto/rand"
+	"math"
+	"strings"
+	"unicode/utf8"
+
+	"unwise-backend/database"
+	apperrors "unwise-backend/errors"
+	"unwise-backend/models"
+	"unwise-backend/repository"
+
+	"github.com/google/uuid"
+)
+
+const (
+	maxOpenSuggestions  = 20
+	maxSuggestionLength = 100
+	maxSuggestionAmount = 1e12
+)
+
+type LinkService struct {
+	linkRepo    *repository.LinkRepository
+	groupRepo   repository.GroupRepository
+	userRepo    repository.UserRepository
+	expenseRepo repository.ExpenseRepository
+	friendRepo  repository.FriendRepository
+	userService UserService
+	db          *database.DB
+}
+
+func NewLinkService(linkRepo *repository.LinkRepository, groupRepo repository.GroupRepository, userRepo repository.UserRepository, expenseRepo repository.ExpenseRepository, friendRepo repository.FriendRepository, userService UserService, db *database.DB) *LinkService {
+	return &LinkService{linkRepo, groupRepo, userRepo, expenseRepo, friendRepo, userService, db}
+}
+
+// newLinkCode has 80 random bits: too many to guess, and short enough for a simple QR code.
+func newLinkCode() string {
+	return rand.Text()[:16]
+}
+
+func (s *LinkService) GroupCode(ctx context.Context, groupID, userID string, reset bool) (string, error) {
+	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
+		return "", err
+	}
+	code, err := s.linkRepo.GroupCode(ctx, groupID, newLinkCode(), reset)
+	if err != nil {
+		return "", apperrors.DatabaseError("getting group link", err)
+	}
+	return code, nil
+}
+
+func (s *LinkService) FriendCode(ctx context.Context, userID string, reset bool) (string, error) {
+	code, err := s.linkRepo.FriendCode(ctx, userID, newLinkCode(), reset)
+	if err != nil {
+		return "", apperrors.DatabaseError("getting friend link", err)
+	}
+	return code, nil
+}
+
+func (s *LinkService) groupByCode(ctx context.Context, code string) (string, error) {
+	groupID, err := s.linkRepo.GroupByCode(ctx, code)
+	if err != nil {
+		return "", apperrors.DatabaseError("finding group link", err)
+	}
+	if groupID == "" {
+		return "", apperrors.LinkNotFound()
+	}
+	return groupID, nil
+}
+
+// publicName hides the address of people whose name was never set.
+func publicName(name string) string {
+	name, _, _ = strings.Cut(name, "@")
+	return name
+}
+
+// SharedGroup is shown to people who are not signed in.
+func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.SharedGroup, error) {
+	groupID, err := s.groupByCode(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting group", err)
+	}
+	balances, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting balances", err)
+	}
+	transactions, err := s.expenseRepo.GetTransactionsByGroupID(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting transactions", err)
+	}
+
+	shared := &models.SharedGroup{
+		ID: group.ID, Name: group.Name, AvatarURL: group.AvatarURL, Currency: group.DefaultCurrency,
+		Suggestions: []models.Suggestion{},
+		Members:     []models.SharedMember{}, Debts: []models.DebtEdge{}, Bills: []models.SharedBill{},
+	}
+	people := make(map[string]models.UserInfo)
+	for _, member := range group.Members {
+		name := publicName(member.Name)
+		people[member.ID] = models.UserInfo{ID: member.ID, Name: name, AvatarURL: member.AvatarURL}
+		shared.Members = append(shared.Members, models.SharedMember{ID: member.ID, Name: name, AvatarURL: member.AvatarURL, IsGuest: member.IsPlaceholder})
+	}
+	person := func(id string) models.UserInfo {
+		if info, ok := people[id]; ok {
+			return info
+		}
+		return models.UserInfo{ID: id, Name: "Someone who left"}
+	}
+	for _, debt := range settlementsFor(balances) {
+		shared.Debts = append(shared.Debts, models.DebtEdge{FromUser: person(debt.FromUserID), ToUser: person(debt.ToUserID), Amount: debt.Amount, Currency: debt.Currency})
+	}
+	for _, t := range transactions {
+		bill := models.SharedBill{
+			ID: t.ID, Description: t.Expense.Description, Amount: t.TotalAmount, Currency: t.Currency, Date: t.Date,
+			IsPayment: t.Category != models.TransactionCategoryExpense, PaidBy: []string{}, Shares: map[string]float64{},
+		}
+		for _, payer := range t.Payers {
+			bill.PaidBy = append(bill.PaidBy, payer.UserID)
+		}
+		for _, split := range t.Splits {
+			bill.Shares[split.UserID] += split.Amount
+		}
+		shared.Bills = append(shared.Bills, bill)
+	}
+	if shared.Suggestions, err = s.linkRepo.Suggestions(ctx, groupID); err != nil {
+		return nil, apperrors.DatabaseError("getting suggestions", err)
+	}
+	return shared, nil
+}
+
+// Suggest records a bill from someone who is not signed in. It moves no money by itself.
+func (s *LinkService) Suggest(ctx context.Context, code string, suggestion models.Suggestion) error {
+	groupID, err := s.groupByCode(ctx, code)
+	if err != nil {
+		return err
+	}
+	suggestion.ID = uuid.NewString()
+	suggestion.Description = strings.TrimSpace(suggestion.Description)
+	suggestion.Amount = math.Round(suggestion.Amount*RoundingFactor) / RoundingFactor
+	if length := utf8.RuneCountInString(suggestion.Description); length == 0 || length > maxSuggestionLength {
+		return apperrors.InvalidRequest("Say what the bill was for, in a few words.")
+	}
+	// Written so that it also refuses NaN.
+	if !(suggestion.Amount > 0 && suggestion.Amount <= maxSuggestionAmount) {
+		return apperrors.InvalidRequest("Enter how much it was.")
+	}
+	if _, ok := currencySymbols[suggestion.Currency]; !ok {
+		return apperrors.InvalidRequest("Unsupported currency.")
+	}
+	members, err := s.groupRepo.GetMembers(ctx, groupID)
+	if err != nil {
+		return apperrors.DatabaseError("getting members", err)
+	}
+	isGuest, isPayerHere := false, false
+	for _, member := range members {
+		isGuest = isGuest || member.ID == suggestion.SuggestedBy && member.IsPlaceholder
+		isPayerHere = isPayerHere || member.ID == suggestion.PaidBy
+	}
+	if !isGuest || !isPayerHere {
+		return apperrors.InvalidRequest("Pick who you are first.")
+	}
+	added, err := s.linkRepo.AddSuggestion(ctx, groupID, suggestion, maxOpenSuggestions)
+	if err != nil {
+		return apperrors.DatabaseError("adding suggestion", err)
+	}
+	if !added {
+		return apperrors.InvalidRequest("This group has a lot of suggestions waiting. Ask someone to look at them first.")
+	}
+	return nil
+}
+
+func (s *LinkService) Suggestions(ctx context.Context, groupID, userID string) ([]models.Suggestion, error) {
+	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
+		return nil, err
+	}
+	suggestions, err := s.linkRepo.Suggestions(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting suggestions", err)
+	}
+	return suggestions, nil
+}
+
+func (s *LinkService) DeleteSuggestion(ctx context.Context, groupID, userID, id string) error {
+	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
+		return err
+	}
+	if err := s.linkRepo.DeleteSuggestion(ctx, groupID, id); err != nil {
+		return apperrors.DatabaseError("deleting suggestion", err)
+	}
+	return nil
+}
+
+// JoinGroup adds the user to the group. With a guest ID they also take over that guest's history.
+func (s *LinkService) JoinGroup(ctx context.Context, code, userID, email, name, guestID string) (string, error) {
+	groupID, err := s.groupByCode(ctx, code)
+	if err != nil {
+		return "", err
+	}
+	// Following a link can be the very first thing a new account does.
+	if _, err := s.userService.EnsureUser(ctx, userID, email, name); err != nil {
+		return "", apperrors.DatabaseError("ensuring user exists", err)
+	}
+	err = s.db.WithTx(ctx, func(q database.Querier) error {
+		groupRepo := s.groupRepo.WithTx(q)
+		if err := groupRepo.AddMember(ctx, groupID, userID); err != nil {
+			return apperrors.DatabaseError("joining group", err)
+		}
+		if guestID == "" {
+			return nil
+		}
+		// The code only opens this group, so the guest has to be in it.
+		isHere, err := groupRepo.IsMember(ctx, groupID, guestID)
+		if err != nil {
+			return apperrors.DatabaseError("checking guest", err)
+		}
+		claimed := false
+		if isHere {
+			if claimed, err = s.userRepo.WithTx(q).ClaimPlaceholder(ctx, guestID, userID, userID); err != nil {
+				return apperrors.DatabaseError("claiming guest", err)
+			}
+		}
+		if !claimed {
+			return apperrors.InvalidRequest("Someone else already joined as this person. Pick another name.")
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return groupID, nil
+}
+
+func (s *LinkService) friendByCode(ctx context.Context, code string) (*models.User, error) {
+	friendID, err := s.linkRepo.UserByCode(ctx, code)
+	if err != nil {
+		return nil, apperrors.DatabaseError("finding friend link", err)
+	}
+	if friendID == "" {
+		return nil, apperrors.LinkNotFound()
+	}
+	friend, err := s.userRepo.GetByID(ctx, friendID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting friend", err)
+	}
+	return friend, nil
+}
+
+// SharedProfile is shown to people who are not signed in.
+func (s *LinkService) SharedProfile(ctx context.Context, code string) (*models.UserInfo, error) {
+	friend, err := s.friendByCode(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	return &models.UserInfo{ID: friend.ID, Name: publicName(friend.Name), AvatarURL: friend.AvatarURL}, nil
+}
+
+// AddFriend makes both people friends of each other.
+func (s *LinkService) AddFriend(ctx context.Context, code, userID, email, name string) (*models.UserInfo, error) {
+	friend, err := s.friendByCode(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	if friend.ID == userID {
+		return nil, apperrors.InvalidRequest("That's your own code.")
+	}
+	if _, err := s.userService.EnsureUser(ctx, userID, email, name); err != nil {
+		return nil, apperrors.DatabaseError("ensuring user exists", err)
+	}
+	for _, pair := range [][2]string{{userID, friend.ID}, {friend.ID, userID}} {
+		if err := s.friendRepo.Add(ctx, pair[0], pair[1]); err != nil {
+			return nil, apperrors.DatabaseError("adding friend", err)
+		}
+	}
+	return &models.UserInfo{ID: friend.ID, Name: publicName(friend.Name), AvatarURL: friend.AvatarURL}, nil
+}

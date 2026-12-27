@@ -25,12 +25,35 @@ func (h *WrappedHandlers) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	if query.Has("offer") {
+		wrapped, err := h.wrappedService.GetOffer(r.Context(), chi.URLParam(r, "groupID"), userID)
+		respond(w, wrapped, err)
+		return
+	}
 	wrapped, err := h.wrappedService.Get(r.Context(), chi.URLParam(r, "groupID"), userID, query.Get("from"), query.Get("to"))
 	if err != nil {
 		handleError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusOK, wrapped)
+}
+
+func (h *WrappedHandlers) Show(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := decodeOptional(r, &req); err != nil {
+		handleError(w, err)
+		return
+	}
+	err = h.wrappedService.Show(r.Context(), chi.URLParam(r, "groupID"), userID, req.From, req.To)
+	respond(w, map[string]bool{"success": true}, err)
 }
 
 func (h *WrappedHandlers) AnswerTrip(w http.ResponseWriter, r *http.Request) {

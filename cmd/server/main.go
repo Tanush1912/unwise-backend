@@ -69,6 +69,8 @@ func main() {
 
 	wrappedHandlers := handlers.NewWrappedHandlers(services.NewWrappedService(expenseRepo, groupRepo, rateService))
 
+	linkHandlers := handlers.NewLinkHandlers(services.NewLinkService(repository.NewLinkRepository(db), groupRepo, userRepo, expenseRepo, friendRepo, userService, db))
+
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 
 	authMiddleware := authmiddleware.NewAuthMiddleware(cfg.SupabaseJWTSecret, cfg.SupabaseURL)
@@ -122,6 +124,11 @@ func main() {
 		w.Write([]byte("OK"))
 	})
 
+	r.Route("/api/public", func(r chi.Router) {
+		r.Use(httprate.LimitByIP(services.PublicRateLimit, 1*time.Minute))
+		linkHandlers.RegisterPublicRoutes(r)
+	})
+
 	r.Route("/api", func(r chi.Router) {
 		r.Use(authMiddleware.Authenticate)
 		r.Use(httprate.LimitByIP(services.GeneralRateLimit, 1*time.Minute))
@@ -136,8 +143,10 @@ func main() {
 		r.Get("/groups/{groupID}/awards", teaHandlers.GetAwards)
 		r.Get("/groups/{groupID}/wrapped", wrappedHandlers.Get)
 		r.Post("/groups/{groupID}/wrapped", wrappedHandlers.AnswerTrip)
+		r.Post("/groups/{groupID}/wrapped/show", wrappedHandlers.Show)
 		h.RegisterRoutes(r)
 		importHandlers.RegisterRoutes(r)
+		linkHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})
 

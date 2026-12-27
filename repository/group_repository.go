@@ -19,6 +19,8 @@ type GroupRepository interface {
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
 	GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error)
 	SetTripAnswer(ctx context.Context, groupID string, isOver bool) error
+	GetShownStory(ctx context.Context, groupID string) (from, to string, shownAt time.Time, err error)
+	ShowStory(ctx context.Context, groupID, from, to string) error
 	Lock(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	AddMember(ctx context.Context, groupID, userID string) error
@@ -287,6 +289,23 @@ func (r *groupRepository) SetTripAnswer(ctx context.Context, groupID string, isO
 	query := `UPDATE groups SET trip_over = $1, trip_answered_at = NOW() WHERE id = $2`
 	if _, err := r.getQuerier().Exec(ctx, query, isOver, groupID); err != nil {
 		return fmt.Errorf("setting trip answer: %w", err)
+	}
+	return nil
+}
+
+// GetShownStory returns a zero time when nobody has shown one.
+func (r *groupRepository) GetShownStory(ctx context.Context, groupID string) (from, to string, shownAt time.Time, err error) {
+	query := `SELECT COALESCE(story_from, ''), COALESCE(story_to, ''), COALESCE(story_shown_at, '0001-01-01'::timestamptz) FROM groups WHERE id = $1`
+	if err := r.getQuerier().QueryRow(ctx, query, groupID).Scan(&from, &to, &shownAt); err != nil {
+		return "", "", time.Time{}, fmt.Errorf("getting shown story: %w", err)
+	}
+	return from, to, shownAt, nil
+}
+
+func (r *groupRepository) ShowStory(ctx context.Context, groupID, from, to string) error {
+	query := `UPDATE groups SET story_from = $1, story_to = $2, story_shown_at = NOW() WHERE id = $3`
+	if _, err := r.getQuerier().Exec(ctx, query, from, to, groupID); err != nil {
+		return fmt.Errorf("showing story: %w", err)
 	}
 	return nil
 }
