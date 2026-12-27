@@ -297,3 +297,53 @@ type Award struct {
 	UserIDs []string `json:"user_ids"`
 	Date    string   `json:"date,omitempty"`
 }
+
+// Wrapped tells the story of a group's bills between two dates.
+type Wrapped struct {
+	// Offer is "ready" when the trip is clearly over, "ask" when someone should confirm that it
+	// is, and empty when nothing should be offered.
+	Offer string `json:"offer,omitempty"`
+	Bills int    `json:"bills"`
+	// Everything below is missing when there are too few bills to say anything.
+	*WrappedFacts
+}
+
+type WrappedFacts struct {
+	From       string          `json:"from"`
+	To         string          `json:"to"`
+	Currency   string          `json:"currency"`
+	IsEstimate bool            `json:"is_estimate"`
+	Total      float64         `json:"total"`
+	People     int             `json:"people"`
+	Days       []WrappedDay    `json:"days"`
+	WorstDay   string          `json:"worst_day,omitempty"`
+	Payers     []WrappedPerson `json:"payers"`
+	TopPayer   string          `json:"top_payer,omitempty"`
+	Biggest    WrappedBill     `json:"biggest"`
+	NeverPaid  *WrappedPerson  `json:"never_paid,omitempty"`
+}
+
+type WrappedDay struct {
+	Date   string  `json:"date"`
+	Amount float64 `json:"amount"`
+}
+
+type WrappedPerson struct {
+	UserID string `json:"user_id"`
+	Bills  int    `json:"bills"`
+}
+
+type WrappedBill struct {
+	Description string        `json:"description"`
+	Date        string        `json:"date"`
+	Amount      float64       `json:"amount"`
+	Currency    string        `json:"currency"`
+	Lines       []WrappedLine `json:"lines"`
+}
+
+// WrappedLine is an item from the receipt or, without a receipt, someone's share.
+type WrappedLine struct {
+	Name   string  `json:"name,omitempty"`
+	UserID string  `json:"user_id,omitempty"`
+	Amount float64 `json:"amount"`
+}

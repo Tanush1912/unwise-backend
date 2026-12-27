@@ -17,6 +17,8 @@ type GroupRepository interface {
 	Update(ctx context.Context, group *models.Group) error
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
+	GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error)
+	SetTripAnswer(ctx context.Context, groupID string, isOver bool) error
 	Lock(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	AddMember(ctx context.Context, groupID, userID string) error
@@ -270,6 +272,23 @@ func (r *groupRepository) IsMember(ctx context.Context, groupID, userID string) 
 		return false, fmt.Errorf("checking membership: %w", err)
 	}
 	return exists, nil
+}
+
+// GetTripAnswer returns a zero time when nobody has answered.
+func (r *groupRepository) GetTripAnswer(ctx context.Context, groupID string) (isOver bool, answeredAt time.Time, err error) {
+	query := `SELECT COALESCE(trip_over, false), COALESCE(trip_answered_at, '0001-01-01'::timestamptz) FROM groups WHERE id = $1`
+	if err := r.getQuerier().QueryRow(ctx, query, groupID).Scan(&isOver, &answeredAt); err != nil {
+		return false, time.Time{}, fmt.Errorf("getting trip answer: %w", err)
+	}
+	return isOver, answeredAt, nil
+}
+
+func (r *groupRepository) SetTripAnswer(ctx context.Context, groupID string, isOver bool) error {
+	query := `UPDATE groups SET trip_over = $1, trip_answered_at = NOW() WHERE id = $2`
+	if _, err := r.getQuerier().Exec(ctx, query, isOver, groupID); err != nil {
+		return fmt.Errorf("setting trip answer: %w", err)
+	}
+	return nil
 }
 
 func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID string) ([]models.DashboardGroup, error) {

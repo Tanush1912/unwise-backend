@@ -51,7 +51,8 @@ func main() {
 	currencyRepo := repository.NewCurrencyRepository(db)
 
 	settlementService := services.NewSettlementService(expenseRepo, groupRepo)
-	groupService := services.NewGroupService(groupRepo, userRepo, expenseRepo, settlementService, services.NewRateService(), db)
+	rateService := services.NewRateService()
+	groupService := services.NewGroupService(groupRepo, userRepo, expenseRepo, settlementService, rateService, db)
 	expenseService := services.NewExpenseService(expenseRepo, groupRepo, db)
 	userService := services.NewUserService(userRepo, expenseRepo, db, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 	dashboardService := services.NewDashboardService(userRepo, groupRepo, expenseRepo, userService)
@@ -65,6 +66,8 @@ func main() {
 	explanationService := services.NewExplanationService(gemini, expenseRepo, groupRepo, userRepo)
 	receiptService := services.NewReceiptService(gemini)
 	teaHandlers := handlers.NewTeaHandlers(services.NewTeaService(expenseRepo, groupRepo, gemini))
+
+	wrappedHandlers := handlers.NewWrappedHandlers(services.NewWrappedService(expenseRepo, groupRepo, rateService))
 
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 
@@ -131,6 +134,8 @@ func main() {
 		})
 
 		r.Get("/groups/{groupID}/awards", teaHandlers.GetAwards)
+		r.Get("/groups/{groupID}/wrapped", wrappedHandlers.Get)
+		r.Post("/groups/{groupID}/wrapped", wrappedHandlers.AnswerTrip)
 		h.RegisterRoutes(r)
 		importHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
