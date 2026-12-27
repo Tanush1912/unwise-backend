@@ -19,7 +19,7 @@ type GroupService interface {
 	GetByID(ctx context.Context, groupID, userID string) (*models.Group, error)
 	GetByUserID(ctx context.Context, userID string) ([]models.Group, error)
 	GetByUserIDWithBalances(ctx context.Context, userID string) ([]models.GroupWithBalances, error)
-	Create(ctx context.Context, userID string, name string, groupType models.GroupType, memberEmails []string) (*models.Group, error)
+	Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error)
 	Update(ctx context.Context, groupID, userID string, name string) (*models.Group, error)
 	UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error)
 	UpdateDefaultCurrency(ctx context.Context, groupID, userID, currency string) (*models.Group, error)
@@ -161,21 +161,30 @@ func (s *groupService) GetByUserIDWithBalances(ctx context.Context, userID strin
 				TotalNet: currentUserIDBalance,
 				State:    state,
 			},
+			DefaultCurrency: group.DefaultCurrency,
 		})
 	}
 
 	return result, nil
 }
 
-func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, memberEmails []string) (*models.Group, error) {
+func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error) {
 	if groupType == "" {
 		groupType = models.GroupTypeOther
 	}
 
+	if currency == "" {
+		currency = "INR"
+	}
+	if _, ok := currencySymbols[currency]; !ok {
+		return nil, apperrors.InvalidRequest("Unsupported currency.")
+	}
+
 	group := &models.Group{
-		ID:   uuid.New().String(),
-		Name: name,
-		Type: groupType,
+		ID:              uuid.New().String(),
+		Name:            name,
+		Type:            groupType,
+		DefaultCurrency: currency,
 	}
 
 	err := s.db.WithTx(ctx, func(q database.Querier) error {
@@ -251,11 +260,14 @@ func (s *groupService) UpdateDefaultCurrency(ctx context.Context, groupID, userI
 		return nil, err
 	}
 
-	if len(currency) != 3 {
-		return nil, apperrors.InvalidRequest("Currency code must be 3 characters")
+	if _, ok := currencySymbols[currency]; !ok {
+		return nil, apperrors.InvalidRequest("Unsupported currency.")
 	}
 
-	if err := s.groupRepo.UpdateDefaultCurrency(ctx, groupID, currency); err != nil {
+	err := s.db.WithTx(ctx, func(q database.Querier) error {
+		return s.groupRepo.WithTx(q).UpdateDefaultCurrency(ctx, groupID, currency)
+	})
+	if err != nil {
 		return nil, apperrors.DatabaseError("updating group default currency", err)
 	}
 
@@ -352,7 +364,7 @@ func (s *groupService) RemoveMember(ctx context.Context, groupID, userID, member
 
 	for _, b := range balances {
 		if b.UserID == memberToRemoveID && math.Abs(b.OwedAmount) > BalanceThreshold {
-			return apperrors.CannotRemoveMemberWithBalance(b.OwedAmount)
+			return apperrors.CannotRemoveMemberWithBalance()
 		}
 	}
 
@@ -468,15 +480,6 @@ func (s *groupService) CreateRepayment(ctx context.Context, groupID, payerID, re
 		return nil, apperrors.NotGroupMember()
 	}
 
-	group, err := s.groupRepo.GetByID(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("getting group for currency", err)
-	}
-	currency := group.DefaultCurrency
-	if currency == "" {
-		currency = "INR"
-	}
-
 	expenseID := uuid.New().String()
 	payerIDPtr := &payerID
 	expense := &models.Expense{
@@ -484,7 +487,6 @@ func (s *groupService) CreateRepayment(ctx context.Context, groupID, payerID, re
 		GroupID:      groupID,
 		PaidByUserID: payerIDPtr,
 		TotalAmount:  amount,
-		Currency:     currency,
 		Description:  fmt.Sprintf("Repayment from %s to %s", payerID, receiverID),
 		Type:         models.ExpenseTypeEqual,
 		Category:     models.TransactionCategoryRepayment,
@@ -762,15 +764,6 @@ func (s *groupService) CreateSettlement(ctx context.Context, groupID, requesterI
 		return nil, apperrors.DatabaseError("getting to user", err)
 	}
 
-	group, err := s.groupRepo.GetByID(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("getting group for currency", err)
-	}
-	currency := group.DefaultCurrency
-	if currency == "" {
-		currency = "INR"
-	}
-
 	expenseID := uuid.New().String()
 	fromUserIDPtr := &fromUserID
 	description := fmt.Sprintf("Payment from %s to %s", fromUser.Name, toUser.Name)
@@ -780,7 +773,6 @@ func (s *groupService) CreateSettlement(ctx context.Context, groupID, requesterI
 		GroupID:      groupID,
 		PaidByUserID: fromUserIDPtr,
 		TotalAmount:  amount,
-		Currency:     currency,
 		Description:  description,
 		Type:         models.ExpenseTypeEqual,
 		Category:     models.TransactionCategoryPayment,

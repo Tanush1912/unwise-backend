@@ -284,11 +284,11 @@ func CannotDeleteGroupWithDebts() *AppError {
 	}
 }
 
-func CannotRemoveMemberWithBalance(balance float64) *AppError {
+func CannotRemoveMemberWithBalance() *AppError {
 	return &AppError{
 		Type:    ErrorTypeUnprocessable,
 		Code:    CodeCannotRemoveMemberWithBalance,
-		Message: fmt.Sprintf("Cannot remove member with outstanding balance of $%.2f.", balance),
+		Message: "Cannot remove a member with an outstanding balance.",
 		Details: "This balance must be settled first.",
 	}
 }

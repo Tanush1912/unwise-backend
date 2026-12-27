@@ -180,12 +180,14 @@ func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense)
 		category = models.TransactionCategoryExpense
 	}
 
+	// Currency always comes from the group, so one group can never mix currencies.
+	// The row lock makes this wait for a currency change that is in progress.
 	query := `INSERT INTO expenses (id, group_id, paid_by_user_id, total_amount, currency, description,
 	          receipt_image_url, type, category, tax, cgst, sgst, service_charge, created_at, updated_at, transaction_timestamp, date_only, time_only)
-	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW(), $14, $15, $16)`
+	          VALUES ($1, $2::varchar, $3, $4, (SELECT default_currency FROM groups WHERE id = $2::varchar FOR SHARE), $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW(), $13, $14, $15)`
 
 	_, err := r.getQuerier().Exec(ctx, query,
-		expense.ID, expense.GroupID, expense.PaidByUserID, expense.TotalAmount, expense.Currency,
+		expense.ID, expense.GroupID, expense.PaidByUserID, expense.TotalAmount,
 		expense.Description, expense.ReceiptImageURL, expense.Type, category,
 		expense.Tax, expense.CGST, expense.SGST, expense.ServiceCharge, expense.DateISO, expense.Date, expense.Time,
 	)
@@ -382,7 +384,7 @@ func (r *expenseRepository) CreateReceiptItemAssignment(ctx context.Context, ass
 }
 
 func (r *expenseRepository) GetTransactionsByGroupID(ctx context.Context, groupID string) ([]models.Transaction, error) {
-	query := `SELECT e.id, e.group_id, e.paid_by_user_id, e.total_amount, e.description,
+	query := `SELECT e.id, e.group_id, e.paid_by_user_id, e.total_amount, e.currency, e.description,
 	          e.receipt_image_url, e.type, e.category, e.tax, e.cgst, e.sgst, e.service_charge, e.explanation,
 	          e.created_at, e.updated_at, e.transaction_timestamp, e.date_only::TEXT, e.time_only::TEXT,
 	          u.id, u.email, u.name, u.avatar_url, u.created_at, u.updated_at
@@ -407,7 +409,7 @@ func (r *expenseRepository) GetTransactionsByGroupID(ctx context.Context, groupI
 		var userCreatedAt, userUpdatedAt sql.NullTime
 
 		err := rows.Scan(
-			&t.ID, &t.GroupID, &t.PaidByUserID, &t.TotalAmount,
+			&t.ID, &t.GroupID, &t.PaidByUserID, &t.TotalAmount, &t.Currency,
 			&t.Expense.Description, &t.ReceiptImageURL, &t.Expense.Type, &t.Category,
 			&t.Tax, &t.CGST, &t.SGST, &t.ServiceCharge, &t.Explanation,
 			&t.CreatedAt, &t.UpdatedAt, &t.DateISO, &t.Date, &t.Time,
@@ -517,7 +519,7 @@ func (r *expenseRepository) DeletePayers(ctx context.Context, expenseID string) 
 }
 
 func (r *expenseRepository) GetRecentTransactionsForUser(ctx context.Context, userID string, limit int) ([]models.Expense, error) {
-	query := `SELECT DISTINCT e.id, e.group_id, e.paid_by_user_id, e.total_amount, e.description,
+	query := `SELECT DISTINCT e.id, e.group_id, e.paid_by_user_id, e.total_amount, e.currency, e.description,
 	          e.receipt_image_url, e.type, e.category, e.tax, e.cgst, e.sgst, e.service_charge, e.explanation,
 	          e.created_at, e.updated_at, e.transaction_timestamp, e.date_only::TEXT, e.time_only::TEXT
 	          FROM expenses e
@@ -536,7 +538,7 @@ func (r *expenseRepository) GetRecentTransactionsForUser(ctx context.Context, us
 	for rows.Next() {
 		var expense models.Expense
 		if err := rows.Scan(
-			&expense.ID, &expense.GroupID, &expense.PaidByUserID, &expense.TotalAmount,
+			&expense.ID, &expense.GroupID, &expense.PaidByUserID, &expense.TotalAmount, &expense.Currency,
 			&expense.Description, &expense.ReceiptImageURL, &expense.Type, &expense.Category,
 			&expense.Tax, &expense.CGST, &expense.SGST, &expense.ServiceCharge, &expense.Explanation,
 			&expense.CreatedAt, &expense.UpdatedAt, &expense.DateISO, &expense.Date, &expense.Time,

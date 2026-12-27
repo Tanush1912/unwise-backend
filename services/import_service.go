@@ -49,6 +49,21 @@ func (s *importService) requireMembership(ctx context.Context, groupID, userID s
 	return RequireGroupMembership(ctx, s.groupRepo, groupID, userID)
 }
 
+// A group has one currency and amounts are never converted, so a file in another
+// currency would silently turn, say, £20 into ₹20.
+func (s *importService) requireGroupCurrency(ctx context.Context, groupID string, fileCurrencies map[string]bool) error {
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		return apperrors.DatabaseError("getting group for currency", err)
+	}
+	for currency := range fileCurrencies {
+		if currency != "" && currency != group.DefaultCurrency {
+			return apperrors.InvalidRequest(fmt.Sprintf("This file has %s expenses, but this group uses %s.", currency, group.DefaultCurrency))
+		}
+	}
+	return nil
+}
+
 type SplitwisePreviewResult struct {
 	CSVMembers        []string           `json:"csv_members"`
 	GroupMembers      []models.User      `json:"group_members"`
@@ -104,6 +119,7 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 	expenseCount := 0
 	paymentCount := 0
 	totalAmount := 0.0
+	currencies := make(map[string]bool)
 
 	for {
 		row, err := reader.Read()
@@ -122,6 +138,7 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 			continue
 		}
 
+		currencies[normalizeCurrency(row[4])] = true
 		category := strings.TrimSpace(row[2])
 		cost, _ := strconv.ParseFloat(strings.TrimSpace(row[3]), 64)
 
@@ -131,6 +148,10 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 			expenseCount++
 			totalAmount += cost
 		}
+	}
+
+	if err := s.requireGroupCurrency(ctx, groupID, currencies); err != nil {
+		return nil, err
 	}
 
 	groupMembers, err := s.groupRepo.GetMembers(ctx, groupID)
@@ -201,6 +222,7 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 	}
 
 	var rows []SplitwiseRow
+	currencies := make(map[string]bool)
 	rowNum := 1
 	for {
 		record, err := reader.Read()
@@ -222,6 +244,11 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 		}
 
 		rows = append(rows, *row)
+		currencies[row.Currency] = true
+	}
+
+	if err := s.requireGroupCurrency(ctx, groupID, currencies); err != nil {
+		return nil, err
 	}
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
@@ -345,7 +372,7 @@ func (s *importService) parseSplitwiseRow(record []string, memberNames []string)
 		Description: strings.TrimSpace(record[1]),
 		Category:    strings.TrimSpace(record[2]),
 		Cost:        cost,
-		Currency:    strings.TrimSpace(record[4]),
+		Currency:    normalizeCurrency(record[4]),
 		Balances:    balances,
 	}, nil
 }

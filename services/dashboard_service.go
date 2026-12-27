@@ -105,6 +105,7 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 			ID:              expense.ID,
 			Description:     expense.Description,
 			Amount:          expense.TotalAmount,
+			Currency:        expense.Currency,
 			Type:            string(expense.Category),
 			ActionText:      actionText,
 			ReceiptImageURL: expense.ReceiptImageURL,
@@ -177,23 +178,23 @@ func (s *dashboardService) generateActionTextOptimized(expense models.Expense, u
 	switch expense.Category {
 	case models.TransactionCategoryPayment:
 		if expense.PaidByUserID != nil && *expense.PaidByUserID == userID {
-			return fmt.Sprintf("You paid $%.2f", expense.TotalAmount)
+			return "You paid " + formatMoney(expense.TotalAmount, expense.Currency)
 		}
-		return fmt.Sprintf("You received $%.2f", expense.TotalAmount)
+		return "You received " + formatMoney(expense.TotalAmount, expense.Currency)
 
 	case models.TransactionCategoryRepayment:
 		if expense.PaidByUserID != nil && *expense.PaidByUserID == userID {
-			return fmt.Sprintf("You repaid $%.2f", expense.TotalAmount)
+			return "You repaid " + formatMoney(expense.TotalAmount, expense.Currency)
 		}
-		return fmt.Sprintf("You received repayment of $%.2f", expense.TotalAmount)
+		return "You received repayment of " + formatMoney(expense.TotalAmount, expense.Currency)
 
 	case models.TransactionCategoryExpense:
 		if math.Abs(netAmount) < BalanceThreshold {
 			return "You are settled"
 		} else if netAmount > 0 {
-			return fmt.Sprintf("You lent $%.2f", netAmount)
+			return "You lent " + formatMoney(netAmount, expense.Currency)
 		}
-		return fmt.Sprintf("You borrowed $%.2f", math.Abs(netAmount))
+		return "You borrowed " + formatMoney(math.Abs(netAmount), expense.Currency)
 
 	default:
 		return expense.Description

@@ -166,6 +166,7 @@ func (s *friendService) GetFriendsWithBalances(ctx context.Context, userID strin
 					ID:        group.ID,
 					Name:      group.Name,
 					AvatarURL: group.AvatarURL,
+					Currency:  group.DefaultCurrency,
 				})
 
 				if groupCurrencyBalances, exists := friendGroupBalances[group.ID]; exists {

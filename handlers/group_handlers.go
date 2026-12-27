@@ -21,6 +21,7 @@ import (
 type CreateGroupRequest struct {
 	Name         string           `json:"name"`
 	Type         models.GroupType `json:"type"`
+	Currency     string           `json:"currency"`
 	MemberEmails []string         `json:"member_emails"`
 }
 
@@ -108,7 +109,7 @@ func (h *Handlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		groupType = models.GroupTypeOther
 	}
 
-	group, err := h.groupService.Create(r.Context(), userID, name, groupType, req.MemberEmails)
+	group, err := h.groupService.Create(r.Context(), userID, name, groupType, strings.TrimSpace(strings.ToUpper(req.Currency)), req.MemberEmails)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -414,7 +415,7 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 	writer := csv.NewWriter(w)
 	defer writer.Flush()
 
-	header := []string{"Date", "Description", "Category", "Cost", "Paid By", "Your Share"}
+	header := []string{"Date", "Description", "Category", "Cost", "Currency", "Paid By", "Your Share"}
 	if err := writer.Write(header); err != nil {
 		handleError(w, apperrors.InternalError(err))
 		return
@@ -431,6 +432,7 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 			t.Description,
 			string(t.Category),
 			strconv.FormatFloat(t.TotalAmount, 'f', 2, 64),
+			t.Currency,
 			paidBy,
 			strconv.FormatFloat(t.UserShare, 'f', 2, 64),
 		}

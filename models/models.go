@@ -171,6 +171,8 @@ type GroupWithBalances struct {
 	Summary      GroupSummary             `json:"summary"`
 	MemberCount  int                      `json:"member_count,omitempty"`
 	TotalBalance float64                  `json:"total_balance,omitempty"`
+
+	DefaultCurrency string `json:"default_currency"`
 }
 
 type UserBalance struct {
@@ -262,18 +264,19 @@ type DashboardUserInfo struct {
 }
 
 type DashboardMetrics struct {
-	TotalNetBalance float64 `json:"total_net_balance"`
-	TotalYouOwe     float64 `json:"total_you_owe"`
-	TotalYouAreOwed float64 `json:"total_you_are_owed"`
-	TotalBalances []CurrencyAmount `json:"total_balances,omitempty"`
-	BalancesOwed  []CurrencyAmount `json:"balances_owed,omitempty"`
-	BalancesOwe   []CurrencyAmount `json:"balances_owe,omitempty"`
+	TotalNetBalance float64          `json:"total_net_balance"`
+	TotalYouOwe     float64          `json:"total_you_owe"`
+	TotalYouAreOwed float64          `json:"total_you_are_owed"`
+	TotalBalances   []CurrencyAmount `json:"total_balances,omitempty"`
+	BalancesOwed    []CurrencyAmount `json:"balances_owed,omitempty"`
+	BalancesOwe     []CurrencyAmount `json:"balances_owe,omitempty"`
 }
 
 type DashboardGroup struct {
 	ID               string    `json:"id"`
 	Name             string    `json:"name"`
 	AvatarURL        *string   `json:"avatar_url,omitempty"`
+	Currency         string    `json:"currency"`
 	MyBalanceInGroup float64   `json:"my_balance_in_group"`
 	LastActivityAt   time.Time `json:"last_activity_at"`
 }
@@ -301,6 +304,7 @@ type DashboardActivity struct {
 	ID              string    `json:"id"`
 	Description     string    `json:"description"`
 	Amount          float64   `json:"amount"`
+	Currency        string    `json:"currency"`
 	Type            string    `json:"type"`
 	ActionText      string    `json:"action_text"`
 	ReceiptImageURL *string   `json:"receipt_image_url,omitempty"`
@@ -323,8 +327,8 @@ type FriendGroupBalance struct {
 type FriendWithBalance struct {
 	UserInfo
 	Email         string               `json:"email"`
-	NetBalance    float64              `json:"net_balance"`        
-	Balances      []CurrencyAmount     `json:"balances,omitempty"` 
+	NetBalance    float64              `json:"net_balance"`
+	Balances      []CurrencyAmount     `json:"balances,omitempty"`
 	Groups        []DashboardGroup     `json:"groups"`
 	GroupBalances []FriendGroupBalance `json:"group_balances"`
 }

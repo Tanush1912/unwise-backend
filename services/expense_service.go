@@ -94,17 +94,6 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		expense.Type = models.ExpenseTypeEqual
 	}
 
-	if expense.Currency == "" {
-		group, err := s.groupRepo.GetByID(ctx, expense.GroupID)
-		if err != nil {
-			return nil, apperrors.DatabaseError("getting group for currency", err)
-		}
-		expense.Currency = group.DefaultCurrency
-		if expense.Currency == "" {
-			expense.Currency = "INR"
-		}
-	}
-
 	if len(expense.Payers) == 0 {
 		if expense.PaidByUserID == nil {
 			expense.PaidByUserID = &userID

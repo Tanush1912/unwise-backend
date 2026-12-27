@@ -146,10 +146,10 @@ func (r *groupRepository) Create(ctx context.Context, group *models.Group) error
 		groupType = models.GroupTypeOther
 	}
 
-	query := `INSERT INTO groups (id, name, type, created_at, updated_at)
-	          VALUES ($1, $2, $3, NOW(), NOW())`
+	query := `INSERT INTO groups (id, name, type, default_currency, created_at, updated_at)
+	          VALUES ($1, $2, $3, $4, NOW(), NOW())`
 
-	_, err := r.getQuerier().Exec(ctx, query, group.ID, group.Name, groupType)
+	_, err := r.getQuerier().Exec(ctx, query, group.ID, group.Name, groupType, group.DefaultCurrency)
 	if err != nil {
 		return fmt.Errorf("creating group: %w", err)
 	}
@@ -175,11 +175,19 @@ func (r *groupRepository) UpdateAvatarURL(ctx context.Context, groupID string, a
 	return nil
 }
 
+// UpdateDefaultCurrency must run in a transaction. The group row is updated first: that
+// waits for expenses still being added, so the second statement can see and relabel them.
 func (r *groupRepository) UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error {
 	query := `UPDATE groups SET default_currency = $1, updated_at = NOW() WHERE id = $2`
-	_, err := r.getQuerier().Exec(ctx, query, currency, groupID)
-	if err != nil {
+	if _, err := r.getQuerier().Exec(ctx, query, currency, groupID); err != nil {
 		return fmt.Errorf("updating group default currency: %w", err)
+	}
+
+	// Amounts are relabelled, not converted. Cached explanations quote the old symbol.
+	query = `UPDATE expenses SET currency = $1::varchar, explanation = NULL
+	          WHERE group_id = $2 AND currency <> $1::varchar`
+	if _, err := r.getQuerier().Exec(ctx, query, currency, groupID); err != nil {
+		return fmt.Errorf("relabelling group expenses: %w", err)
 	}
 	return nil
 }
@@ -259,12 +267,13 @@ func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID 
 	          g.id, 
 	          g.name,
 	          g.avatar_url,
+	          g.default_currency,
 	          COALESCE(MAX(e.created_at), g.updated_at) as last_activity_at
 	          FROM groups g
 	          INNER JOIN group_members gm ON g.id = gm.group_id
 	          LEFT JOIN expenses e ON g.id = e.group_id
 	          WHERE gm.user_id = $1
-	          GROUP BY g.id, g.name, g.avatar_url, g.updated_at
+	          GROUP BY g.id, g.name, g.avatar_url, g.default_currency, g.updated_at
 	          ORDER BY last_activity_at DESC`
 
 	rows, err := r.getQuerier().Query(ctx, query, userID)
@@ -276,7 +285,7 @@ func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID 
 	var groups []models.DashboardGroup
 	for rows.Next() {
 		var group models.DashboardGroup
-		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarURL, &group.LastActivityAt); err != nil {
+		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarURL, &group.Currency, &group.LastActivityAt); err != nil {
 			return nil, fmt.Errorf("scanning group: %w", err)
 		}
 		groups = append(groups, group)
@@ -305,7 +314,7 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 			GROUP BY e.group_id, s.user_id
 		)
 		SELECT 
-			g.id as g_id, g.name as g_name, g.type as g_type, g.avatar_url as g_avatar_url, 
+			g.id as g_id, g.name as g_name, g.type as g_type, g.default_currency as g_default_currency, g.avatar_url as g_avatar_url,
 			g.created_at as g_created_at, g.updated_at as g_updated_at,
 			u.id as u_id, COALESCE(u.email, '') as u_email, u.name as u_name, 
 			u.avatar_url as u_avatar_url, u.is_placeholder as u_is_placeholder,
@@ -331,7 +340,7 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 	var groupOrder []string
 
 	for rows.Next() {
-		var gID, gName, gType, uID, uEmail, uName string
+		var gID, gName, gType, gCurrency, uID, uEmail, uName string
 		var gAvatarURL, uAvatarURL, uClaimedBy *string
 		var gCreatedAt, gUpdatedAt, uCreatedAt, uUpdatedAt time.Time
 		var uClaimedAt *time.Time
@@ -339,7 +348,7 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 		var uBalance float64
 
 		if err := rows.Scan(
-			&gID, &gName, &gType, &gAvatarURL, &gCreatedAt, &gUpdatedAt,
+			&gID, &gName, &gType, &gCurrency, &gAvatarURL, &gCreatedAt, &gUpdatedAt,
 			&uID, &uEmail, &uName, &uAvatarURL, &uIsPlaceholder,
 			&uClaimedBy, &uClaimedAt, &uCreatedAt, &uUpdatedAt,
 			&uBalance,
@@ -357,6 +366,8 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 				CreatedAt: gCreatedAt,
 				UpdatedAt: gUpdatedAt,
 				Members:   []models.User{},
+
+				DefaultCurrency: gCurrency,
 			}
 			groupMap[gID] = group
 			groupOrder = append(groupOrder, gID)

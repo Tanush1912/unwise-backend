@@ -110,8 +110,8 @@ func (s *explanationService) ExplainTransaction(ctx context.Context, transaction
 		}
 	}
 
-	beforeDebts := s.getSimplifiedDebts(beforeBalances, userMap)
-	afterDebts := s.getSimplifiedDebts(afterBalances, userMap)
+	beforeDebts := s.getSimplifiedDebts(beforeBalances, userMap, expense.Currency)
+	afterDebts := s.getSimplifiedDebts(afterBalances, userMap, expense.Currency)
 	targetPayers := allPayers[transactionID]
 	targetSplits := allSplits[transactionID]
 
@@ -145,7 +145,7 @@ func (s *explanationService) ExplainTransaction(ctx context.Context, transaction
 	}, nil
 }
 
-func (s *explanationService) getSimplifiedDebts(balances map[string]float64, userMap map[string]string) []string {
+func (s *explanationService) getSimplifiedDebts(balances map[string]float64, userMap map[string]string, currency string) []string {
 	creditors := make([]string, 0)
 	debtors := make([]string, 0)
 	creditorBal := make(map[string]float64)
@@ -170,7 +170,7 @@ func (s *explanationService) getSimplifiedDebts(balances map[string]float64, use
 			amt = debtorBal[d]
 		}
 
-		results = append(results, fmt.Sprintf("%s owes %s $%.2f", userMap[d], userMap[c], amt))
+		results = append(results, fmt.Sprintf("%s owes %s %s", userMap[d], userMap[c], formatMoney(amt, currency)))
 
 		creditorBal[c] -= amt
 		debtorBal[d] -= amt
@@ -205,21 +205,21 @@ func (s *explanationService) buildPrompt(target *models.Expense, payers []models
 	participantInfo := "\nPARTICIPANTS:\n"
 	participantInfo += "Payers (Who paid):\n"
 	for _, p := range payers {
-		participantInfo += fmt.Sprintf("- %s: ₹%.2f\n", userMap[p.UserID], p.AmountPaid)
+		participantInfo += fmt.Sprintf("- %s: %s\n", userMap[p.UserID], formatMoney(p.AmountPaid, target.Currency))
 	}
 	participantInfo += "\nSplit Participants (Who owes/is involved):\n"
 	for _, split := range splits {
-		participantInfo += fmt.Sprintf("- %s: ₹%.2f share\n", userMap[split.UserID], split.Amount)
+		participantInfo += fmt.Sprintf("- %s: %s share\n", userMap[split.UserID], formatMoney(split.Amount, target.Currency))
 	}
 
 	return fmt.Sprintf(`You are a financial analyst for a debt-splitting app called "Unwise". 
 Your job is to explain how a specific transaction changed the debt landscape of a group using a "simplified debt" algorithm.
 
-The algorithm minimizes the number of payments. If A owes B ₹10 and B owes C ₹10, it simplifies to A owes C ₹10.
+The algorithm minimizes the number of payments. If A owes B 10 and B owes C 10, it simplifies to A owes C 10.
 
 TRANSACTION DETAILS:
 Description: %s
-Amount: ₹%.2f
+Amount: %s
 Type: %s
 %s
 DEBT STATE BEFORE THIS TRANSACTION:
@@ -232,5 +232,5 @@ Please provide a concise, friendly explanation of what happened. Focus on:
 3. Why does the 'After' state look the way it does? (e.g., "By paying for dinner, you effectively repaid your debt to Sarah while also putting John in your debt").
 
 Keep it under 3-4 sentences. Use names clearly. Be conversational but accurate. Do NOT start with conversational fillers like "Okay so", "Let's see", or "Here is the breakdown". Get straight to the explanation.`,
-		target.Description, target.TotalAmount, target.Category, participantInfo, beforeList, afterList)
+		target.Description, formatMoney(target.TotalAmount, target.Currency), target.Category, participantInfo, beforeList, afterList)
 }
