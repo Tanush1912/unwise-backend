@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,9 +20,9 @@ import (
 )
 
 type CreateGroupRequest struct {
-	Name         string           `json:"name"`
-	Type         models.GroupType `json:"type"`
-	Currency     string           `json:"currency"`
+	Name     string           `json:"name"`
+	Type     models.GroupType `json:"type"`
+	Currency string           `json:"currency"`
 	// MemberEmails can also have the IDs of people they know already.
 	MemberEmails []string `json:"member_emails"`
 }
@@ -411,6 +412,16 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	group, err := h.groupService.GetByID(r.Context(), groupID, userID)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	names := map[string]string{}
+	for _, member := range group.Members {
+		names[member.ID] = member.Name
+	}
+
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", "attachment;filename=group_export.csv")
 
@@ -425,7 +436,13 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 
 	for _, t := range transactions {
 		paidBy := "Unknown"
-		if t.PaidByUser != nil {
+		if len(t.Payers) > 1 {
+			parts := []string{}
+			for _, payer := range t.Payers {
+				parts = append(parts, fmt.Sprintf("%s %.2f", cmp.Or(names[payer.UserID], "Someone who left"), payer.AmountPaid))
+			}
+			paidBy = strings.Join(parts, ", ")
+		} else if t.PaidByUser != nil {
 			paidBy = t.PaidByUser.Name
 		}
 

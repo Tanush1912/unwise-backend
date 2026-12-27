@@ -143,21 +143,22 @@ func (s *userService) DeleteAccount(ctx context.Context, userID string) error {
 }
 
 func (s *userService) EnsureUser(ctx context.Context, userID, email, name string) (*models.User, error) {
-	zap.L().Debug("Ensuring user record exists", zap.String("user_id", userID), zap.String("email", email))
+	zap.L().Debug("Ensuring user record exists", zap.String("user_id", userID))
 	user, err := s.userRepo.GetByID(ctx, userID)
 	// A deleted account has no email. Signing in again brings it back under the current name.
 	if err == nil && user.Email != "" {
 		return user, nil
 	}
 
-	zap.L().Info("User record not found, creating new record", zap.String("user_id", userID), zap.String("email", email))
+	zap.L().Info("User record not found, creating new record", zap.String("user_id", userID))
 	newUser := &models.User{
 		ID:    userID,
 		Email: email,
-		Name:  name,
+		// Some sign-ins give the address as the name.
+		Name: publicName(strings.TrimSpace(name)),
 	}
 	if newUser.Name == "" {
-		newUser.Name = email
+		newUser.Name = publicName(email)
 	}
 
 	if err := s.userRepo.Create(ctx, newUser); err != nil {
