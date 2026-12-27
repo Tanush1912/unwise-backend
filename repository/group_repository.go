@@ -17,6 +17,7 @@ type GroupRepository interface {
 	Update(ctx context.Context, group *models.Group) error
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
+	Lock(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	AddMember(ctx context.Context, groupID, userID string) error
 	RemoveMember(ctx context.Context, groupID, userID string) error
@@ -100,6 +101,9 @@ func (r *groupRepository) GetByUserID(ctx context.Context, userID string) ([]mod
 		groups = append(groups, group)
 		groupIDs = append(groupIDs, group.ID)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	if len(groupIDs) == 0 {
 		return []models.Group{}, nil
@@ -136,6 +140,9 @@ func (r *groupRepository) GetByUserID(ctx context.Context, userID string) ([]mod
 			g.MemberCount++
 		}
 	}
+	if err := mRows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	return groups, nil
 }
@@ -146,10 +153,10 @@ func (r *groupRepository) Create(ctx context.Context, group *models.Group) error
 		groupType = models.GroupTypeOther
 	}
 
-	query := `INSERT INTO groups (id, name, type, created_at, updated_at)
-	          VALUES ($1, $2, $3, NOW(), NOW())`
+	query := `INSERT INTO groups (id, name, type, default_currency, created_at, updated_at)
+	          VALUES ($1, $2, $3, $4, NOW(), NOW())`
 
-	_, err := r.getQuerier().Exec(ctx, query, group.ID, group.Name, groupType)
+	_, err := r.getQuerier().Exec(ctx, query, group.ID, group.Name, groupType, group.DefaultCurrency)
 	if err != nil {
 		return fmt.Errorf("creating group: %w", err)
 	}
@@ -180,6 +187,14 @@ func (r *groupRepository) UpdateDefaultCurrency(ctx context.Context, groupID str
 	_, err := r.getQuerier().Exec(ctx, query, currency, groupID)
 	if err != nil {
 		return fmt.Errorf("updating group default currency: %w", err)
+	}
+	return nil
+}
+
+// Lock holds back other settlements and new expenses in the group until the transaction ends.
+func (r *groupRepository) Lock(ctx context.Context, id string) error {
+	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM groups WHERE id = $1 FOR UPDATE`, id); err != nil {
+		return fmt.Errorf("locking group: %w", err)
 	}
 	return nil
 }
@@ -239,6 +254,9 @@ func (r *groupRepository) GetMembers(ctx context.Context, groupID string) ([]mod
 		}
 		members = append(members, user)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 
 	return members, nil
 }
@@ -259,12 +277,13 @@ func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID 
 	          g.id, 
 	          g.name,
 	          g.avatar_url,
+	          g.default_currency,
 	          COALESCE(MAX(e.created_at), g.updated_at) as last_activity_at
 	          FROM groups g
 	          INNER JOIN group_members gm ON g.id = gm.group_id
 	          LEFT JOIN expenses e ON g.id = e.group_id
 	          WHERE gm.user_id = $1
-	          GROUP BY g.id, g.name, g.avatar_url, g.updated_at
+	          GROUP BY g.id, g.name, g.avatar_url, g.default_currency, g.updated_at
 	          ORDER BY last_activity_at DESC`
 
 	rows, err := r.getQuerier().Query(ctx, query, userID)
@@ -276,10 +295,13 @@ func (r *groupRepository) GetGroupsWithLastActivity(ctx context.Context, userID 
 	var groups []models.DashboardGroup
 	for rows.Next() {
 		var group models.DashboardGroup
-		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarURL, &group.LastActivityAt); err != nil {
+		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarURL, &group.Currency, &group.LastActivityAt); err != nil {
 			return nil, fmt.Errorf("scanning group: %w", err)
 		}
 		groups = append(groups, group)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	return groups, nil
@@ -289,34 +311,17 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 	query := `
 		WITH user_groups AS (
 			SELECT group_id FROM group_members WHERE user_id = $1
-		),
-		payments AS (
-			SELECT e.group_id, p.user_id, SUM(p.amount_paid) as paid
-			FROM expense_payers p
-			JOIN expenses e ON p.expense_id = e.id
-			WHERE e.group_id IN (SELECT group_id FROM user_groups)
-			GROUP BY e.group_id, p.user_id
-		),
-		splits AS (
-			SELECT e.group_id, s.user_id, SUM(s.amount) as owed
-			FROM expense_splits s
-			JOIN expenses e ON s.expense_id = e.id
-			WHERE e.group_id IN (SELECT group_id FROM user_groups)
-			GROUP BY e.group_id, s.user_id
 		)
 		SELECT 
-			g.id as g_id, g.name as g_name, g.type as g_type, g.avatar_url as g_avatar_url, 
+			g.id as g_id, g.name as g_name, g.type as g_type, g.default_currency as g_default_currency, g.avatar_url as g_avatar_url,
 			g.created_at as g_created_at, g.updated_at as g_updated_at,
 			u.id as u_id, COALESCE(u.email, '') as u_email, u.name as u_name, 
 			u.avatar_url as u_avatar_url, u.is_placeholder as u_is_placeholder,
 			u.claimed_by as u_claimed_by, u.claimed_at as u_claimed_at,
-			u.created_at as u_created_at, u.updated_at as u_updated_at,
-			COALESCE(p.paid, 0) - COALESCE(s.owed, 0) as u_balance
+			u.created_at as u_created_at, u.updated_at as u_updated_at
 		FROM groups g
 		JOIN group_members gm ON g.id = gm.group_id
 		JOIN users u ON gm.user_id = u.id
-		LEFT JOIN payments p ON g.id = p.group_id AND u.id = p.user_id
-		LEFT JOIN splits s ON g.id = s.group_id AND u.id = s.user_id
 		WHERE g.id IN (SELECT group_id FROM user_groups)
 		ORDER BY g.updated_at DESC, u.name ASC
 	`
@@ -331,18 +336,16 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 	var groupOrder []string
 
 	for rows.Next() {
-		var gID, gName, gType, uID, uEmail, uName string
+		var gID, gName, gType, gCurrency, uID, uEmail, uName string
 		var gAvatarURL, uAvatarURL, uClaimedBy *string
 		var gCreatedAt, gUpdatedAt, uCreatedAt, uUpdatedAt time.Time
 		var uClaimedAt *time.Time
 		var uIsPlaceholder bool
-		var uBalance float64
 
 		if err := rows.Scan(
-			&gID, &gName, &gType, &gAvatarURL, &gCreatedAt, &gUpdatedAt,
+			&gID, &gName, &gType, &gCurrency, &gAvatarURL, &gCreatedAt, &gUpdatedAt,
 			&uID, &uEmail, &uName, &uAvatarURL, &uIsPlaceholder,
 			&uClaimedBy, &uClaimedAt, &uCreatedAt, &uUpdatedAt,
-			&uBalance,
 		); err != nil {
 			return nil, fmt.Errorf("scanning detailed group: %w", err)
 		}
@@ -357,6 +360,8 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 				CreatedAt: gCreatedAt,
 				UpdatedAt: gUpdatedAt,
 				Members:   []models.User{},
+
+				DefaultCurrency: gCurrency,
 			}
 			groupMap[gID] = group
 			groupOrder = append(groupOrder, gID)
@@ -372,8 +377,10 @@ func (r *groupRepository) GetGroupsDetailedByUserID(ctx context.Context, userID 
 			ClaimedAt:     uClaimedAt,
 			CreatedAt:     uCreatedAt,
 			UpdatedAt:     uUpdatedAt,
-			Balance:       uBalance,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 
 	result := make([]models.Group, 0, len(groupOrder))
@@ -407,6 +414,9 @@ func (r *groupRepository) GetCommonGroups(ctx context.Context, userID1, userID2 
 			return nil, fmt.Errorf("scanning group: %w", err)
 		}
 		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
 	}
 	return groups, nil
 }

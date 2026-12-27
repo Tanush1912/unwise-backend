@@ -359,6 +359,8 @@ func seedDemoExpenses(c *apiClient) error {
 			"type": e.expType, "category": "EXPENSE",
 			"transaction_timestamp": tsStr, "date_only": dateOnly, "time_only": timeOnly,
 			"created_at": tsStr, "updated_at": tsStr,
+			// PostgREST rejects a bulk insert unless every row has the same keys.
+			"receipt_image_url": nil,
 		}
 		if e.receiptURL != "" {
 			row["receipt_image_url"] = e.receiptURL

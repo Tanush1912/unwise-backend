@@ -21,6 +21,7 @@ import (
 type CreateGroupRequest struct {
 	Name         string           `json:"name"`
 	Type         models.GroupType `json:"type"`
+	Currency     string           `json:"currency"`
 	MemberEmails []string         `json:"member_emails"`
 }
 
@@ -47,7 +48,7 @@ func (h *Handlers) GetGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	groups, err := h.groupService.GetByUserIDWithBalances(r.Context(), userID)
+	groups, err := h.groupService.GetDetailedByUserID(r.Context(), userID)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -108,7 +109,7 @@ func (h *Handlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		groupType = models.GroupTypeOther
 	}
 
-	group, err := h.groupService.Create(r.Context(), userID, name, groupType, req.MemberEmails)
+	group, err := h.groupService.Create(r.Context(), userID, name, groupType, strings.TrimSpace(strings.ToUpper(req.Currency)), req.MemberEmails)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -303,6 +304,10 @@ type SettleUpRequest struct {
 	PayerID    string  `json:"payer_id"`
 	ReceiverID string  `json:"receiver_id"`
 	Amount     float64 `json:"amount"`
+	Currency   string  `json:"currency"`
+	// Settles debts exactly as shown on screen, together. Used instead of the fields above,
+	// which record a payment of any size.
+	Payments []models.Settlement `json:"payments"`
 }
 
 func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
@@ -323,26 +328,22 @@ func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := uuid.Parse(req.PayerID); err != nil {
-		handleError(w, apperrors.InvalidRequest("Invalid Payer ID format."))
-		return
-	}
-	if _, err := uuid.Parse(req.ReceiverID); err != nil {
-		handleError(w, apperrors.InvalidRequest("Invalid Receiver ID format."))
-		return
-	}
-	if req.Amount <= 0 {
-		handleError(w, apperrors.InvalidAmount("Amount must be greater than zero."))
-		return
+	payments := req.Payments
+	if len(payments) == 0 {
+		payments = []models.Settlement{{FromUserID: req.PayerID, ToUserID: req.ReceiverID, Amount: req.Amount, Currency: req.Currency}}
 	}
 
-	expense, err := h.groupService.CreateSettlement(r.Context(), groupID, userID, req.PayerID, req.ReceiverID, req.Amount)
+	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments, len(req.Payments) > 0)
 	if err != nil {
 		handleError(w, err)
 		return
 	}
 
-	respondJSON(w, http.StatusCreated, expense)
+	if len(req.Payments) == 0 {
+		respondJSON(w, http.StatusCreated, expenses[0])
+		return
+	}
+	respondJSON(w, http.StatusCreated, expenses)
 }
 
 func (h *Handlers) GetSettlements(w http.ResponseWriter, r *http.Request) {
@@ -380,7 +381,7 @@ func (h *Handlers) GetBalances(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	balances, err := h.groupService.GetBalancesEdgeList(r.Context(), groupID, userID)
+	balances, err := h.groupService.GetBalancesEdgeList(r.Context(), groupID, userID, strings.ToUpper(r.URL.Query().Get("convert_to")))
 	if err != nil {
 		handleError(w, err)
 		return
@@ -414,7 +415,7 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 	writer := csv.NewWriter(w)
 	defer writer.Flush()
 
-	header := []string{"Date", "Description", "Category", "Cost", "Paid By", "Your Share"}
+	header := []string{"Date", "Description", "Category", "Cost", "Currency", "Paid By", "Your Share"}
 	if err := writer.Write(header); err != nil {
 		handleError(w, apperrors.InternalError(err))
 		return
@@ -431,6 +432,7 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 			t.Description,
 			string(t.Category),
 			strconv.FormatFloat(t.TotalAmount, 'f', 2, 64),
+			t.Currency,
 			paidBy,
 			strconv.FormatFloat(t.UserShare, 'f', 2, 64),
 		}

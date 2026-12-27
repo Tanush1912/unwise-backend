@@ -1,16 +1,21 @@
 package services
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"math"
+	"slices"
+	"strings"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
 	"unwise-backend/repository"
 
-	"github.com/google/generative-ai-go/genai"
 	"go.uber.org/zap"
-	"google.golang.org/api/option"
+	"google.golang.org/genai"
 )
 
 type ExplanationService interface {
@@ -21,25 +26,38 @@ type explanationService struct {
 	expenseRepo repository.ExpenseRepository
 	groupRepo   repository.GroupRepository
 	userRepo    repository.UserRepository
-	apiKey      string
-	client      *genai.Client
+	gemini      *Gemini
 }
 
-func NewExplanationService(apiKey string, expenseRepo repository.ExpenseRepository, groupRepo repository.GroupRepository, userRepo repository.UserRepository) (ExplanationService, error) {
-	ctx := context.Background()
-	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
-	if err != nil {
-		return nil, fmt.Errorf("creating genai client: %w", err)
-	}
-
-	return &explanationService{
-		expenseRepo: expenseRepo,
-		groupRepo:   groupRepo,
-		userRepo:    userRepo,
-		apiKey:      apiKey,
-		client:      client,
-	}, nil
+func NewExplanationService(gemini *Gemini, expenseRepo repository.ExpenseRepository, groupRepo repository.GroupRepository, userRepo repository.UserRepository) ExplanationService {
+	return &explanationService{expenseRepo: expenseRepo, groupRepo: groupRepo, userRepo: userRepo, gemini: gemini}
 }
+
+const explainPrompt = `Unwise is an app where friends split bills. After each bill or payment it works out the fewest payments that settle everyone, so sometimes a person ends up paying someone they never shared a bill with. People find that confusing. Explain what this one entry did, so they can trust it.
+
+WHAT HAPPENED:
+%s
+EACH PERSON'S TOTAL, BEFORE AND AFTER:
+%s
+WHO PAYS WHOM, BEFORE:
+%s
+WHO PAYS WHOM, AFTER:
+%s
+Write 2 or 3 short sentences:
+1. What happened and what it changed for the people involved.
+2. Only if someone now pays a different person: say who, and that their own total did not change. If it did change, do not say so.
+
+Style:
+- Write like a friend explaining it in a text message. Simple words that a 12 year old understands.
+- At most 18 words per sentence. One idea per sentence.
+- Use first names and the exact amounts above. Do not calculate new amounts.
+- Name people. Never write "everyone", "everyone else", "others" or "both": it is easy to include someone by mistake.
+- Never use these words: transaction, debt, obligation, balance, algorithm, simplified, effectively, indirectly, shifted, net, settle.
+- Say "gets back" for money someone is owed and "owes" for money they have to pay.
+
+Example: "Savio paid Advait ₹500, so Savio is all clear. Mustafa was going to pay Advait. He now pays Tanush instead, and still owes ₹795 in total."
+
+Return JSON: {"explanation": "string"}`
 
 func (s *explanationService) ExplainTransaction(ctx context.Context, transactionID, userID string) (*models.DebtExplanation, error) {
 	expense, err := s.expenseRepo.GetByID(ctx, transactionID)
@@ -49,188 +67,187 @@ func (s *explanationService) ExplainTransaction(ctx context.Context, transaction
 		}
 		return nil, apperrors.DatabaseError("getting expense", err)
 	}
-
-	if expense.Explanation != nil && *expense.Explanation != "" {
-		return &models.DebtExplanation{
-			TransactionID: transactionID,
-			Explanation:   *expense.Explanation,
-		}, nil
-	}
-
 	if err := RequireGroupMembership(ctx, s.groupRepo, expense.GroupID, userID); err != nil {
 		return nil, err
 	}
-
-	allExpenses, err := s.expenseRepo.GetByGroupID(ctx, expense.GroupID)
+	transactions, err := s.expenseRepo.GetTransactionsByGroupID(ctx, expense.GroupID)
 	if err != nil {
-		return nil, apperrors.DatabaseError("getting group expenses", err)
+		return nil, apperrors.DatabaseError("getting group transactions", err)
 	}
-
-	expenseIDs := make([]string, len(allExpenses))
-	for i, e := range allExpenses {
-		expenseIDs[i] = e.ID
-	}
-
-	allSplits, err := s.expenseRepo.GetSplitsByExpenseIDs(ctx, expenseIDs)
-	if err != nil {
-		return nil, apperrors.DatabaseError("batch getting splits", err)
-	}
-
-	allPayers, err := s.expenseRepo.GetPayersByExpenseIDs(ctx, expenseIDs)
-	if err != nil {
-		return nil, apperrors.DatabaseError("batch getting payers", err)
-	}
-
-	beforeBalances := make(map[string]float64)
-	afterBalances := make(map[string]float64)
 	members, err := s.groupRepo.GetMembers(ctx, expense.GroupID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting group members", err)
 	}
-	userMap := make(map[string]string)
-	for _, m := range members {
-		userMap[m.ID] = m.Name
+	names := make(map[string]string)
+	for _, member := range members {
+		names[member.ID] = member.Name
+	}
+	// People who left still have a name.
+	for _, t := range transactions {
+		ids := []string{}
+		for _, payer := range t.Payers {
+			ids = append(ids, payer.UserID)
+		}
+		for _, split := range t.Splits {
+			ids = append(ids, split.UserID)
+		}
+		for _, id := range ids {
+			if names[id] != "" {
+				continue
+			}
+			user, err := s.userRepo.GetByID(ctx, id)
+			if err != nil {
+				return nil, apperrors.DatabaseError("getting user", err)
+			}
+			names[id] = user.Name
+		}
 	}
 
-	for _, e := range allExpenses {
-		isTarget := e.ID == transactionID
-
-		for _, payer := range allPayers[e.ID] {
-			afterBalances[payer.UserID] += payer.AmountPaid
-			if !isTarget {
-				beforeBalances[payer.UserID] += payer.AmountPaid
-			}
-		}
-
-		for _, split := range allSplits[e.ID] {
-			afterBalances[split.UserID] -= split.Amount
-			if !isTarget {
-				beforeBalances[split.UserID] -= split.Amount
-			}
-		}
+	before, after := balancesAround(transactions, transactionID, expense.Currency)
+	result := &models.DebtExplanation{
+		TransactionID: transactionID,
+		Before:        debtEdges(calculateSettlementsForCurrency(before, expense.Currency), names),
+		After:         debtEdges(calculateSettlementsForCurrency(after, expense.Currency), names),
 	}
 
-	beforeDebts := s.getSimplifiedDebts(beforeBalances, userMap)
-	afterDebts := s.getSimplifiedDebts(afterBalances, userMap)
-	targetPayers := allPayers[transactionID]
-	targetSplits := allSplits[transactionID]
+	prompt := fmt.Sprintf(explainPrompt, describe(expense, names), describeTotals(before, after, names, expense.Currency), describeDebts(result.Before), describeDebts(result.After))
+	// The key covers everything the text is based on, so editing an earlier expense, renaming
+	// someone or improving the prompt all lead to a fresh explanation.
+	sum := sha256.Sum256([]byte(prompt))
+	key := hex.EncodeToString(sum[:])
+	if cached, err := s.expenseRepo.GetExplanation(ctx, transactionID, key); err != nil {
+		return nil, apperrors.DatabaseError("getting explanation", err)
+	} else if cached != "" {
+		result.Explanation = cached
+		return result, nil
+	}
 
-	prompt := s.buildPrompt(expense, targetPayers, targetSplits, beforeDebts, afterDebts, userMap)
-
-	model := s.client.GenerativeModel("gemini-2.0-flash")
-	resp, err := model.GenerateContent(ctx, genai.Text(prompt))
-	if err != nil {
+	var reply struct {
+		Explanation string `json:"explanation"`
+	}
+	if err := s.gemini.generate(ctx, GeminiSmartModel, &reply, genai.NewPartFromText(prompt)); err != nil {
 		return nil, apperrors.AIServiceError(err)
 	}
-
-	explanationText := ""
-	if len(resp.Candidates) > 0 && len(resp.Candidates[0].Content.Parts) > 0 {
-		if part, ok := resp.Candidates[0].Content.Parts[0].(genai.Text); ok {
-			explanationText = string(part)
-		}
+	result.Explanation = strings.TrimSpace(reply.Explanation)
+	if result.Explanation == "" {
+		return nil, apperrors.AIServiceError(fmt.Errorf("empty explanation"))
 	}
+	if err := s.expenseRepo.UpdateExplanation(ctx, transactionID, result.Explanation, key); err != nil {
+		zap.L().Error("Failed to cache explanation", zap.String("transaction_id", transactionID), zap.Error(err))
+	}
+	return result, nil
+}
 
-	if explanationText != "" {
-		go func() {
-			err := s.expenseRepo.UpdateExplanation(context.Background(), transactionID, explanationText)
-			if err != nil {
-				zap.L().Error("Failed to cache explanation", zap.String("transaction_id", transactionID), zap.Error(err))
+// balancesAround replays the group's history in one currency up to an entry, and returns
+// everyone's balance just before and just after it.
+func balancesAround(transactions []models.Transaction, targetID, currency string) (before, after map[string]float64) {
+	ordered := slices.Clone(transactions)
+	slices.SortStableFunc(ordered, func(a, b models.Transaction) int {
+		if c := a.DateISO.Compare(b.DateISO); c != 0 {
+			return c
+		}
+		// Imported entries only have a date, so a bill counts as earlier than a payment for it.
+		if aBill, bBill := a.Category == models.TransactionCategoryExpense, b.Category == models.TransactionCategoryExpense; aBill != bBill {
+			if aBill {
+				return -1
 			}
-		}()
-	}
+			return 1
+		}
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
 
-	return &models.DebtExplanation{
-		TransactionID: transactionID,
-		Explanation:   explanationText,
-	}, nil
+	before, after = make(map[string]float64), make(map[string]float64)
+	for _, t := range ordered {
+		if t.Currency != currency {
+			continue
+		}
+		for _, payer := range t.Payers {
+			after[payer.UserID] += payer.AmountPaid
+		}
+		for _, split := range t.Splits {
+			after[split.UserID] -= split.Amount
+		}
+		if t.ID == targetID {
+			return before, after
+		}
+		for id, balance := range after {
+			before[id] = balance
+		}
+	}
+	return before, after
 }
 
-func (s *explanationService) getSimplifiedDebts(balances map[string]float64, userMap map[string]string) []string {
-	creditors := make([]string, 0)
-	debtors := make([]string, 0)
-	creditorBal := make(map[string]float64)
-	debtorBal := make(map[string]float64)
-
-	for id, bal := range balances {
-		if bal > BalanceThreshold {
-			creditors = append(creditors, id)
-			creditorBal[id] = bal
-		} else if bal < -BalanceThreshold {
-			debtors = append(debtors, id)
-			debtorBal[id] = -bal
-		}
+func debtEdges(settlements []models.Settlement, names map[string]string) []models.DebtEdge {
+	edges := make([]models.DebtEdge, 0, len(settlements))
+	for _, s := range settlements {
+		edges = append(edges, models.DebtEdge{
+			FromUser: models.UserInfo{ID: s.FromUserID, Name: names[s.FromUserID]},
+			ToUser:   models.UserInfo{ID: s.ToUserID, Name: names[s.ToUserID]},
+			Amount:   s.Amount,
+			Currency: s.Currency,
+		})
 	}
-
-	var results []string
-	for len(creditors) > 0 && len(debtors) > 0 {
-		c := creditors[0]
-		d := debtors[0]
-		amt := creditorBal[c]
-		if debtorBal[d] < amt {
-			amt = debtorBal[d]
-		}
-
-		results = append(results, fmt.Sprintf("%s owes %s $%.2f", userMap[d], userMap[c], amt))
-
-		creditorBal[c] -= amt
-		debtorBal[d] -= amt
-
-		if creditorBal[c] < BalanceThreshold {
-			creditors = creditors[1:]
-		}
-		if debtorBal[d] < BalanceThreshold {
-			debtors = debtors[1:]
-		}
-	}
-	return results
+	return edges
 }
 
-func (s *explanationService) buildPrompt(target *models.Expense, payers []models.ExpensePayer, splits []models.ExpenseSplit, before, after []string, userMap map[string]string) string {
-	beforeList := ""
-	for _, d := range before {
-		beforeList += "- " + d + "\n"
+func describe(expense *models.Expense, names map[string]string) string {
+	var b strings.Builder
+	if expense.Category == models.TransactionCategoryExpense {
+		fmt.Fprintf(&b, "A bill for %q, %s in total.\n", expense.Description, formatMoney(expense.TotalAmount, expense.Currency))
+		for _, split := range expense.Splits {
+			fmt.Fprintf(&b, "- %s's share: %s\n", names[split.UserID], formatMoney(split.Amount, expense.Currency))
+		}
+		for _, payer := range expense.Payers {
+			fmt.Fprintf(&b, "- %s paid the restaurant or shop %s\n", names[payer.UserID], formatMoney(payer.AmountPaid, expense.Currency))
+		}
+		return b.String()
 	}
-	if beforeList == "" {
-		beforeList = "No outstanding debts.\n"
+	for _, payer := range expense.Payers {
+		for _, split := range expense.Splits {
+			fmt.Fprintf(&b, "%s paid %s back %s.\n", names[payer.UserID], names[split.UserID], formatMoney(split.Amount, expense.Currency))
+		}
 	}
+	return b.String()
+}
 
-	afterList := ""
-	for _, d := range after {
-		afterList += "- " + d + "\n"
+func describeTotals(before, after map[string]float64, names map[string]string, currency string) string {
+	total := func(amount float64) string {
+		amount = math.Round(amount*RoundingFactor) / RoundingFactor
+		switch {
+		case amount > 0:
+			return "gets back " + formatMoney(amount, currency)
+		case amount < 0:
+			return "owes " + formatMoney(-amount, currency)
+		}
+		return "all clear"
 	}
-	if afterList == "" {
-		afterList = "All debts have been completely settled/cancelled out by this transaction.\n"
+	ids := []string{}
+	for id := range after {
+		ids = append(ids, id)
 	}
-
-	participantInfo := "\nPARTICIPANTS:\n"
-	participantInfo += "Payers (Who paid):\n"
-	for _, p := range payers {
-		participantInfo += fmt.Sprintf("- %s: ₹%.2f\n", userMap[p.UserID], p.AmountPaid)
+	slices.Sort(ids)
+	var b strings.Builder
+	for _, id := range ids {
+		was, is := total(before[id]), total(after[id])
+		if was == is {
+			fmt.Fprintf(&b, "- %s: %s (no change)\n", names[id], is)
+		} else {
+			fmt.Fprintf(&b, "- %s: %s, now %s\n", names[id], was, is)
+		}
 	}
-	participantInfo += "\nSplit Participants (Who owes/is involved):\n"
-	for _, split := range splits {
-		participantInfo += fmt.Sprintf("- %s: ₹%.2f share\n", userMap[split.UserID], split.Amount)
+	return b.String()
+}
+
+func describeDebts(debts []models.DebtEdge) string {
+	if len(debts) == 0 {
+		return "- Nobody owes anything.\n"
 	}
-
-	return fmt.Sprintf(`You are a financial analyst for a debt-splitting app called "Unwise". 
-Your job is to explain how a specific transaction changed the debt landscape of a group using a "simplified debt" algorithm.
-
-The algorithm minimizes the number of payments. If A owes B ₹10 and B owes C ₹10, it simplifies to A owes C ₹10.
-
-TRANSACTION DETAILS:
-Description: %s
-Amount: ₹%.2f
-Type: %s
-%s
-DEBT STATE BEFORE THIS TRANSACTION:
-%s
-DEBT STATE AFTER THIS TRANSACTION:
-%s
-Please provide a concise, friendly explanation of what happened. Focus on:
-1. Who did the user pay or borrow from effectively?
-2. Did this transaction "cancel out" any existing debts? 
-3. Why does the 'After' state look the way it does? (e.g., "By paying for dinner, you effectively repaid your debt to Sarah while also putting John in your debt").
-
-Keep it under 3-4 sentences. Use names clearly. Be conversational but accurate. Do NOT start with conversational fillers like "Okay so", "Let's see", or "Here is the breakdown". Get straight to the explanation.`,
-		target.Description, target.TotalAmount, target.Category, participantInfo, beforeList, afterList)
+	var b strings.Builder
+	for _, debt := range debts {
+		fmt.Fprintf(&b, "- %s pays %s %s\n", debt.FromUser.Name, debt.ToUser.Name, formatMoney(debt.Amount, debt.Currency))
+	}
+	return b.String()
 }

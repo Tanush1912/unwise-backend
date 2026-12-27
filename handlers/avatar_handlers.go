@@ -161,7 +161,7 @@ func (h *Handlers) ClaimPlaceholder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.userService.ClaimPlaceholder(r.Context(), userID, placeholderID); err != nil {
+	if err := h.userService.ClaimPlaceholder(r.Context(), userID, placeholderID, userID); err != nil {
 		handleError(w, err)
 		return
 	}
@@ -177,6 +177,12 @@ type AssignPlaceholderRequest struct {
 }
 
 func (h *Handlers) AssignPlaceholder(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+
 	placeholderID := chi.URLParam(r, "placeholderID")
 	if _, err := uuid.Parse(placeholderID); err != nil {
 		handleError(w, apperrors.InvalidRequest("Invalid Placeholder ID format."))
@@ -199,7 +205,7 @@ func (h *Handlers) AssignPlaceholder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.userService.AssignPlaceholder(r.Context(), placeholderID, req.UserID); err != nil {
+	if err := h.userService.ClaimPlaceholder(r.Context(), userID, placeholderID, req.UserID); err != nil {
 		handleError(w, err)
 		return
 	}

@@ -63,6 +63,9 @@ func (r *friendRepository) List(ctx context.Context, userID string) ([]models.Us
 		}
 		friends = append(friends, u)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rows: %w", err)
+	}
 	return friends, nil
 }
 

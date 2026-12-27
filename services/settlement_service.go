@@ -3,7 +3,9 @@ package services
 import (
 	"container/heap"
 	"context"
+	"maps"
 	"math"
+	"slices"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
@@ -38,7 +40,14 @@ type personBalance struct {
 type balanceHeap []personBalance
 
 func (h balanceHeap) Len() int           { return len(h) }
-func (h balanceHeap) Less(i, j int) bool { return h[i].balance > h[j].balance }
+
+// Ties are broken by ID, so the same balances always give the same payments.
+func (h balanceHeap) Less(i, j int) bool {
+	if h[i].balance != h[j].balance {
+		return h[i].balance > h[j].balance
+	}
+	return h[i].userID < h[j].userID
+}
 func (h balanceHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *balanceHeap) Push(x interface{}) {
 	*h = append(*h, x.(personBalance))
@@ -60,8 +69,13 @@ func (s *settlementService) CalculateSettlements(ctx context.Context, groupID, u
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting group member balances", err)
 	}
+	return settlementsFor(balancesByCurrency), nil
+}
+
+// settlementsFor turns balances (user, then currency) into who pays whom.
+func settlementsFor(balances map[string]map[string]float64) []models.Settlement {
 	currencyBalances := make(map[string]map[string]float64)
-	for userID, currencyMap := range balancesByCurrency {
+	for userID, currencyMap := range balances {
 		for currency, balance := range currencyMap {
 			if currencyBalances[currency] == nil {
 				currencyBalances[currency] = make(map[string]float64)
@@ -70,17 +84,14 @@ func (s *settlementService) CalculateSettlements(ctx context.Context, groupID, u
 		}
 	}
 
-	var allSettlements []models.Settlement
-
-	for currency, userBalances := range currencyBalances {
-		settlements := s.calculateSettlementsForCurrency(userBalances, currency)
-		allSettlements = append(allSettlements, settlements...)
+	var settlements []models.Settlement
+	for _, currency := range slices.Sorted(maps.Keys(currencyBalances)) {
+		settlements = append(settlements, calculateSettlementsForCurrency(currencyBalances[currency], currency)...)
 	}
-
-	return allSettlements, nil
+	return settlements
 }
 
-func (s *settlementService) calculateSettlementsForCurrency(balances map[string]float64, currency string) []models.Settlement {
+func calculateSettlementsForCurrency(balances map[string]float64, currency string) []models.Settlement {
 	creditorHeap := &balanceHeap{}
 	debtorHeap := &balanceHeap{}
 

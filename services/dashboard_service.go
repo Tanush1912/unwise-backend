@@ -68,8 +68,12 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 	}
 
 	for i := range groups {
-		balance := groupBalances[groups[i].ID]
-		groups[i].MyBalanceInGroup = math.Round(balance*RoundingFactor) / RoundingFactor
+		groups[i].Balances = groupBalances[groups[i].ID]
+		for _, b := range groups[i].Balances {
+			if b.Currency == groups[i].Currency {
+				groups[i].MyBalanceInGroup = b.Amount
+			}
+		}
 	}
 
 	recentExpenses, err := s.expenseRepo.GetRecentTransactionsForUser(ctx, userID, RecentTransactionsLimit)
@@ -105,6 +109,7 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 			ID:              expense.ID,
 			Description:     expense.Description,
 			Amount:          expense.TotalAmount,
+			Currency:        expense.Currency,
 			Type:            string(expense.Category),
 			ActionText:      actionText,
 			ReceiptImageURL: expense.ReceiptImageURL,
@@ -148,9 +153,9 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 			TotalNetBalance: math.Round(legacyNet*RoundingFactor) / RoundingFactor,
 			TotalYouOwe:     math.Round(legacyOwe*RoundingFactor) / RoundingFactor,
 			TotalYouAreOwed: math.Round(legacyOwed*RoundingFactor) / RoundingFactor,
-			TotalBalances: totalBalances,
-			BalancesOwe:   oweBalances,
-			BalancesOwed:  owedBalances,
+			TotalBalances:   totalBalances,
+			BalancesOwe:     oweBalances,
+			BalancesOwed:    owedBalances,
 		},
 		Groups:         groups,
 		RecentActivity: recentActivity,
@@ -175,25 +180,22 @@ func (s *dashboardService) generateActionTextOptimized(expense models.Expense, u
 	netAmount := userPaidAmount - userShareAmount
 
 	switch expense.Category {
-	case models.TransactionCategoryPayment:
-		if expense.PaidByUserID != nil && *expense.PaidByUserID == userID {
-			return fmt.Sprintf("You paid $%.2f", expense.TotalAmount)
+	case models.TransactionCategoryPayment, models.TransactionCategoryRepayment:
+		switch {
+		case userPaidAmount > 0:
+			return "You paid " + formatMoney(userPaidAmount, expense.Currency)
+		case userShareAmount > 0:
+			return "You received " + formatMoney(userShareAmount, expense.Currency)
 		}
-		return fmt.Sprintf("You received $%.2f", expense.TotalAmount)
-
-	case models.TransactionCategoryRepayment:
-		if expense.PaidByUserID != nil && *expense.PaidByUserID == userID {
-			return fmt.Sprintf("You repaid $%.2f", expense.TotalAmount)
-		}
-		return fmt.Sprintf("You received repayment of $%.2f", expense.TotalAmount)
+		return "Between others"
 
 	case models.TransactionCategoryExpense:
 		if math.Abs(netAmount) < BalanceThreshold {
 			return "You are settled"
 		} else if netAmount > 0 {
-			return fmt.Sprintf("You lent $%.2f", netAmount)
+			return "You lent " + formatMoney(netAmount, expense.Currency)
 		}
-		return fmt.Sprintf("You borrowed $%.2f", math.Abs(netAmount))
+		return "You borrowed " + formatMoney(math.Abs(netAmount), expense.Currency)
 
 	default:
 		return expense.Description

@@ -30,8 +30,13 @@ func (m *mockExpenseRepo) GetUserTotalBalance(ctx context.Context, userID string
 	return nil, nil, nil, nil
 }
 func (m *mockExpenseRepo) Create(ctx context.Context, expense *models.Expense) error { return nil }
-func (m *mockExpenseRepo) Update(ctx context.Context, expense *models.Expense) error { return nil }
-func (m *mockExpenseRepo) UpdateExplanation(ctx context.Context, id string, explanation string) error {
+func (m *mockExpenseRepo) Update(ctx context.Context, expense *models.Expense) (bool, error) {
+	return true, nil
+}
+func (m *mockExpenseRepo) GetExplanation(ctx context.Context, id, key string) (string, error) {
+	return "", nil
+}
+func (m *mockExpenseRepo) UpdateExplanation(ctx context.Context, id, explanation, key string) error {
 	return nil
 }
 func (m *mockExpenseRepo) Delete(ctx context.Context, id string) error { return nil }
@@ -68,23 +73,17 @@ func (m *mockExpenseRepo) GetSplitsByExpenseIDs(ctx context.Context, expenseIDs 
 func (m *mockExpenseRepo) GetPayersByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpensePayer, error) {
 	return nil, nil
 }
-func (m *mockExpenseRepo) GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string]float64, error) {
+func (m *mockExpenseRepo) GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string][]models.CurrencyAmount, error) {
 	return nil, nil
 }
 func (m *mockExpenseRepo) GetGroupMemberBalances(ctx context.Context, groupID string) (map[string]map[string]float64, error) {
 	return m.balances, nil
-}
-func (m *mockExpenseRepo) GetGroupTotalSpend(ctx context.Context, groupID string) (float64, error) {
-	return 0, nil
 }
 func (m *mockExpenseRepo) GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error) {
 	return nil, nil
 }
 func (m *mockExpenseRepo) GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error) {
 	return nil, nil
-}
-func (m *mockExpenseRepo) TransferExpenses(ctx context.Context, fromUserID, toUserID string) error {
-	return nil
 }
 
 func (m *mockExpenseRepo) WithTx(tx database.Querier) repository.ExpenseRepository { return m }
@@ -112,6 +111,7 @@ func (m *mockGroupRepo) UpdateAvatarURL(ctx context.Context, groupID, avatarURL 
 func (m *mockGroupRepo) UpdateDefaultCurrency(ctx context.Context, groupID, currency string) error {
 	return nil
 }
+func (m *mockGroupRepo) Lock(ctx context.Context, id string) error { return nil }
 func (m *mockGroupRepo) Delete(ctx context.Context, id string) error { return nil }
 func (m *mockGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {
 	return nil

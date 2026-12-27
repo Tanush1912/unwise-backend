@@ -15,7 +15,7 @@ type FriendService interface {
 	AddFriendByEmail(ctx context.Context, userID, email string) error
 	GetFriendsWithBalances(ctx context.Context, userID string) ([]models.FriendWithBalance, error)
 	RemoveFriend(ctx context.Context, userID, friendID string) error
-	SearchPotentialFriends(ctx context.Context, query string) ([]models.User, error)
+	SearchPotentialFriends(ctx context.Context, userID, query string) ([]models.User, error)
 }
 
 type friendService struct {
@@ -36,12 +36,12 @@ func NewFriendService(friendRepo repository.FriendRepository, userRepo repositor
 	}
 }
 
-func (s *friendService) SearchPotentialFriends(ctx context.Context, query string) ([]models.User, error) {
+func (s *friendService) SearchPotentialFriends(ctx context.Context, userID, query string) ([]models.User, error) {
 	if query == "" {
 		return []models.User{}, nil
 	}
 	zap.L().Debug("Searching potential friends", zap.String("query", query))
-	users, err := s.userRepo.Search(ctx, query)
+	users, err := s.userRepo.Search(ctx, userID, query)
 	if err != nil {
 		zap.L().Error("Failed to search potential friends", zap.String("query", query), zap.Error(err))
 		return nil, apperrors.DatabaseError("searching users", err)
@@ -166,6 +166,7 @@ func (s *friendService) GetFriendsWithBalances(ctx context.Context, userID strin
 					ID:        group.ID,
 					Name:      group.Name,
 					AvatarURL: group.AvatarURL,
+					Currency:  group.DefaultCurrency,
 				})
 
 				if groupCurrencyBalances, exists := friendGroupBalances[group.ID]; exists {

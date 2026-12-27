@@ -284,11 +284,11 @@ func CannotDeleteGroupWithDebts() *AppError {
 	}
 }
 
-func CannotRemoveMemberWithBalance(balance float64) *AppError {
+func CannotRemoveMemberWithBalance() *AppError {
 	return &AppError{
 		Type:    ErrorTypeUnprocessable,
 		Code:    CodeCannotRemoveMemberWithBalance,
-		Message: fmt.Sprintf("Cannot remove member with outstanding balance of $%.2f.", balance),
+		Message: "Cannot remove a member with an outstanding balance.",
 		Details: "This balance must be settled first.",
 	}
 }
@@ -327,6 +327,39 @@ func AIServiceError(err error) *AppError {
 		Type:    ErrorTypeServiceUnavailable,
 		Code:    CodeAIServiceError,
 		Message: "AI service is temporarily unavailable. Please try again later.",
+		Err:     err,
+	}
+}
+
+func DebtsChanged() *AppError {
+	return &AppError{
+		Type:    ErrorTypeConflict,
+		Code:    CodeInvalidRequest,
+		Message: "Someone already settled this, or the amounts changed. Check the latest balances.",
+	}
+}
+
+func ExpenseChanged() *AppError {
+	return &AppError{
+		Type:    ErrorTypeConflict,
+		Code:    CodeInvalidRequest,
+		Message: "Someone else changed this while you were editing. Open it again to see the latest version.",
+	}
+}
+
+func PageOutdated() *AppError {
+	return &AppError{
+		Type:    ErrorTypeConflict,
+		Code:    CodeInvalidRequest,
+		Message: "Unwise has moved. Open https://unwise.scaffold.workers.dev to edit this.",
+	}
+}
+
+func ExchangeRatesUnavailable(err error) *AppError {
+	return &AppError{
+		Type:    ErrorTypeServiceUnavailable,
+		Code:    CodeInternalError,
+		Message: "Exchange rates are unavailable right now. Please try again later.",
 		Err:     err,
 	}
 }

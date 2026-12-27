@@ -1,7 +1,8 @@
 package services
 
 const (
-	BalanceThreshold = 0.01
+	// Half a cent: anything that rounds to a cent counts.
+	BalanceThreshold = 0.005
 	AmountTolerance  = 0.001
 	RoundingFactor   = 100.0
 )

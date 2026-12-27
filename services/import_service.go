@@ -1,11 +1,14 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"encoding/csv"
 	"fmt"
 	"io"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,12 +53,12 @@ func (s *importService) requireMembership(ctx context.Context, groupID, userID s
 }
 
 type SplitwisePreviewResult struct {
-	CSVMembers        []string           `json:"csv_members"`
-	GroupMembers      []models.User      `json:"group_members"`
-	SuggestedMappings map[string]*string `json:"suggested_mappings"`
-	ExpenseCount      int                `json:"expense_count"`
-	PaymentCount      int                `json:"payment_count"`
-	TotalAmount       float64            `json:"total_amount"`
+	CSVMembers        []string                `json:"csv_members"`
+	GroupMembers      []models.User           `json:"group_members"`
+	SuggestedMappings map[string]*string      `json:"suggested_mappings"`
+	ExpenseCount      int                     `json:"expense_count"`
+	PaymentCount      int                     `json:"payment_count"`
+	Totals            []models.CurrencyAmount `json:"totals"`
 }
 
 type SplitwiseImportResult struct {
@@ -84,6 +87,11 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 		return nil, err
 	}
 
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting group for currency", err)
+	}
+
 	reader := csv.NewReader(file)
 
 	header, err := reader.Read()
@@ -103,7 +111,7 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 
 	expenseCount := 0
 	paymentCount := 0
-	totalAmount := 0.0
+	totals := make(map[string]float64)
 
 	for {
 		row, err := reader.Read()
@@ -129,7 +137,7 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 			paymentCount++
 		} else {
 			expenseCount++
-			totalAmount += cost
+			totals[cmp.Or(normalizeCurrency(row[4]), group.DefaultCurrency)] += cost
 		}
 	}
 
@@ -153,13 +161,18 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 		}
 	}
 
+	currencyTotals := make([]models.CurrencyAmount, 0, len(totals))
+	for currency, amount := range totals {
+		currencyTotals = append(currencyTotals, models.CurrencyAmount{Currency: currency, Amount: amount})
+	}
+
 	return &SplitwisePreviewResult{
 		CSVMembers:        csvMembers,
 		GroupMembers:      groupMembers,
 		SuggestedMappings: suggestedMappings,
 		ExpenseCount:      expenseCount,
 		PaymentCount:      paymentCount,
-		TotalAmount:       totalAmount,
+		Totals:            currencyTotals,
 	}, nil
 }
 
@@ -171,6 +184,11 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
 		return nil, err
+	}
+
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting group for currency", err)
 	}
 
 	reader := csv.NewReader(file)
@@ -188,10 +206,8 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 	for i, name := range csvMembers {
 		csvMembers[i] = strings.TrimSpace(name)
 	}
-	for _, csvMember := range csvMembers {
-		if _, ok := memberMapping[csvMember]; !ok {
-			return nil, apperrors.InvalidRequest(fmt.Sprintf("Member '%s' is not mapped", csvMember))
-		}
+	if err := checkMapping(csvMembers, memberMapping, group.Members); err != nil {
+		return nil, err
 	}
 
 	result := &SplitwiseImportResult{
@@ -213,7 +229,7 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 			continue
 		}
 
-		row, err := s.parseSplitwiseRow(record, csvMembers)
+		row, err := s.parseSplitwiseRow(record, csvMembers, group.DefaultCurrency)
 		if err != nil {
 			if err.Error() != "skip" {
 				result.Errors = append(result.Errors, fmt.Sprintf("Row %d: %v", rowNum, err))
@@ -288,7 +304,7 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 	return result, nil
 }
 
-func (s *importService) parseSplitwiseRow(record []string, memberNames []string) (*SplitwiseRow, error) {
+func (s *importService) parseSplitwiseRow(record []string, memberNames []string, defaultCurrency string) (*SplitwiseRow, error) {
 	if len(record) < fixedColumnCount {
 		return nil, fmt.Errorf("row has insufficient columns")
 	}
@@ -318,6 +334,11 @@ func (s *importService) parseSplitwiseRow(record []string, memberNames []string)
 		return nil, fmt.Errorf("invalid cost: %s", costStr)
 	}
 
+	currency := cmp.Or(normalizeCurrency(record[4]), defaultCurrency)
+	if _, ok := currencySymbols[currency]; !ok {
+		return nil, fmt.Errorf("unsupported currency: %s", currency)
+	}
+
 	balances := make(map[string]float64)
 	for i, memberName := range memberNames {
 		colIndex := fixedColumnCount + i
@@ -345,96 +366,104 @@ func (s *importService) parseSplitwiseRow(record []string, memberNames []string)
 		Description: strings.TrimSpace(record[1]),
 		Category:    strings.TrimSpace(record[2]),
 		Cost:        cost,
-		Currency:    strings.TrimSpace(record[4]),
+		Currency:    currency,
 		Balances:    balances,
 	}, nil
 }
 
-func (s *importService) importExpenseRow(ctx context.Context, repo repository.ExpenseRepository, groupID string, row SplitwiseRow, memberMapping map[string]string) error {
-	var payers []models.ExpensePayer
-	var splits []models.ExpenseSplit
-
-	expenseID := uuid.New().String()
-	totalOwed := 0.0
-	for _, balance := range row.Balances {
-		if balance < -AmountTolerance {
-			totalOwed += math.Abs(balance)
+// checkMapping makes sure every name in the file ends up as its own person in the group.
+func checkMapping(csvMembers []string, memberMapping map[string]*string, members []models.User) error {
+	seenNames, seenIDs := make(map[string]bool), make(map[string]string)
+	for _, csvMember := range csvMembers {
+		if seenNames[csvMember] {
+			return apperrors.InvalidRequest(fmt.Sprintf("The file has two people called %q. Rename one of them and try again.", csvMember))
 		}
-	}
+		seenNames[csvMember] = true
 
-	payerShare := row.Cost - totalOwed
-
-	for memberName, balance := range row.Balances {
-		userID, ok := memberMapping[memberName]
+		id, ok := memberMapping[csvMember]
 		if !ok {
+			return apperrors.InvalidRequest(fmt.Sprintf("Member '%s' is not mapped", csvMember))
+		}
+		if id == nil || *id == "" {
 			continue
 		}
-
-		if balance > AmountTolerance {
-			payers = append(payers, models.ExpensePayer{
-				ID:         uuid.New().String(),
-				ExpenseID:  expenseID,
-				UserID:     userID,
-				AmountPaid: balance + payerShare,
-			})
-
-			if payerShare > AmountTolerance {
-				splits = append(splits, models.ExpenseSplit{
-					ID:        uuid.New().String(),
-					ExpenseID: expenseID,
-					UserID:    userID,
-					Amount:    payerShare,
-				})
-			}
-		} else if balance < -AmountTolerance {
-			splits = append(splits, models.ExpenseSplit{
-				ID:        uuid.New().String(),
-				ExpenseID: expenseID,
-				UserID:    userID,
-				Amount:    math.Abs(balance),
-			})
+		if other := seenIDs[*id]; other != "" {
+			return apperrors.InvalidRequest(fmt.Sprintf("%q and %q are matched to the same person.", other, csvMember))
+		}
+		seenIDs[*id] = csvMember
+		if !slices.ContainsFunc(members, func(m models.User) bool { return m.ID == *id }) {
+			return apperrors.InvalidRequest(fmt.Sprintf("The person matched to %q is no longer in the group.", csvMember))
 		}
 	}
+	return nil
+}
 
-	if len(payers) == 0 {
-		var maxPayer string
-		var maxBalance float64
-		for memberName, balance := range row.Balances {
-			if balance > maxBalance {
-				maxBalance = balance
-				maxPayer = memberName
-			}
+func (s *importService) importExpenseRow(ctx context.Context, repo repository.ExpenseRepository, groupID string, row SplitwiseRow, memberMapping map[string]string) error {
+	expenseID := uuid.New().String()
+	cents := func(amount float64) int { return int(math.Round(amount * RoundingFactor)) }
+
+	owed, lent, payerCount := 0, 0, 0
+	for _, balance := range row.Balances {
+		if c := cents(balance); c > 0 {
+			lent += c
+			payerCount++
+		} else {
+			owed -= c
 		}
-		if maxPayer != "" {
-			if userID, ok := memberMapping[maxPayer]; ok {
-				payers = append(payers, models.ExpensePayer{
-					ID:         uuid.New().String(),
-					ExpenseID:  expenseID,
-					UserID:     userID,
-					AmountPaid: row.Cost,
-				})
-			}
+	}
+	if payerCount == 0 {
+		return fmt.Errorf("skipped %q because nobody owes anything for it", row.Description)
+	}
+	// Splitwise only gives each person's net amount, so what the payers covered for
+	// themselves is divided between them. Everyone's net stays exactly as in the file.
+	ownShares := cents(row.Cost) - owed
+	if owed != lent || ownShares < 0 {
+		return fmt.Errorf("skipped %q because its amounts do not add up", row.Description)
+	}
+
+	var payers []models.ExpensePayer
+	var splits []models.ExpenseSplit
+	addSplit := func(userID string, c int) {
+		if c > 0 {
+			splits = append(splits, models.ExpenseSplit{ID: uuid.New().String(), ExpenseID: expenseID, UserID: userID, Amount: float64(c) / RoundingFactor})
 		}
+	}
+	for _, memberName := range slices.Sorted(maps.Keys(row.Balances)) {
+		userID, c := memberMapping[memberName], cents(row.Balances[memberName])
+		if c <= 0 {
+			addSplit(userID, -c)
+			continue
+		}
+		share := ownShares / payerCount
+		if len(payers) < ownShares%payerCount {
+			share++
+		}
+		payers = append(payers, models.ExpensePayer{ID: uuid.New().String(), ExpenseID: expenseID, UserID: userID, AmountPaid: float64(c+share) / RoundingFactor})
+		addSplit(userID, share)
 	}
 
 	expense := &models.Expense{
 		ID:          expenseID,
 		GroupID:     groupID,
 		TotalAmount: row.Cost,
+		Currency:    row.Currency,
 		Description: row.Description,
-		Type:        models.ExpenseTypeEqual,
+		Type:        models.ExpenseTypeExactAmount,
 		Category:    models.TransactionCategoryExpense,
 		DateISO:     row.Date,
 		Date:        row.Date.Format("2006-01-02"),
 		Time:        "12:00",
 		Payers:      payers,
 	}
+	if len(payers) == 1 {
+		expense.PaidByUserID = &payers[0].UserID
+	}
 
 	if err := repo.Create(ctx, expense); err != nil {
 		return fmt.Errorf("creating expense: %w", err)
 	}
 
-	for _, payer := range payers {
+	for _, payer := range expense.Payers {
 		if err := repo.CreatePayer(ctx, &payer); err != nil {
 			return fmt.Errorf("creating payer: %w", err)
 		}
@@ -472,15 +501,17 @@ func (s *importService) importPaymentRow(ctx context.Context, repo repository.Ex
 	}
 
 	expense := &models.Expense{
-		ID:          expenseID,
-		GroupID:     groupID,
-		TotalAmount: row.Cost,
-		Description: row.Description,
-		Type:        models.ExpenseTypeEqual,
-		Category:    models.TransactionCategoryPayment,
-		DateISO:     row.Date,
-		Date:        row.Date.Format("2006-01-02"),
-		Time:        "12:00",
+		ID:           expenseID,
+		GroupID:      groupID,
+		PaidByUserID: &payerID,
+		TotalAmount:  row.Cost,
+		Currency:     row.Currency,
+		Description:  row.Description,
+		Type:         models.ExpenseTypeEqual,
+		Category:     models.TransactionCategoryPayment,
+		DateISO:      row.Date,
+		Date:         row.Date.Format("2006-01-02"),
+		Time:         "12:00",
 	}
 
 	payer := models.ExpensePayer{

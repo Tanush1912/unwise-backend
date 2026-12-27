@@ -1,8 +1,10 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"math"
+	"slices"
 	"time"
 
 	"unwise-backend/database"
@@ -78,7 +80,18 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		return nil, err
 	}
 
-	expense.ID = uuid.New().String()
+	// The form sends its own ID, so trying again after a lost connection finds the expense that
+	// was already saved instead of adding it twice.
+	if expense.ID == "" {
+		expense.ID = uuid.New().String()
+	} else if existing, err := s.expenseRepo.GetByID(ctx, expense.ID); err == nil {
+		if existing.GroupID != expense.GroupID {
+			return nil, apperrors.InvalidRequest("Invalid expense ID.")
+		}
+		return existing, nil
+	} else if !apperrors.IsNotFoundError(err) {
+		return nil, apperrors.DatabaseError("getting expense", err)
+	}
 
 	if expense.DateISO.IsZero() {
 		expense.DateISO = time.Now()
@@ -94,16 +107,11 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 		expense.Type = models.ExpenseTypeEqual
 	}
 
-	if expense.Currency == "" {
-		group, err := s.groupRepo.GetByID(ctx, expense.GroupID)
-		if err != nil {
-			return nil, apperrors.DatabaseError("getting group for currency", err)
-		}
-		expense.Currency = group.DefaultCurrency
-		if expense.Currency == "" {
-			expense.Currency = "INR"
-		}
+	currency, err := resolveCurrency(ctx, s.groupRepo, expense.GroupID, expense.Currency)
+	if err != nil {
+		return nil, err
 	}
+	expense.Currency = currency
 
 	if len(expense.Payers) == 0 {
 		if expense.PaidByUserID == nil {
@@ -122,8 +130,12 @@ func (s *expenseService) Create(ctx context.Context, userID string, expense *mod
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
 		return nil, err
 	}
+	if err := s.checkParticipants(ctx, expense, splits, nil); err != nil {
+		return nil, err
+	}
+	roundToCents(expense, splits)
 
-	err := s.db.WithTx(ctx, func(q database.Querier) error {
+	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
 		if err := txRepo.Create(ctx, expense); err != nil {
 			return apperrors.DatabaseError("creating expense", err)
@@ -195,16 +207,21 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 		expense.Type = existingExpense.Type
 	}
 
+	if expense.Currency == "" {
+		expense.Currency = existingExpense.Currency
+	}
+	expense.Currency, err = resolveCurrency(ctx, s.groupRepo, expense.GroupID, expense.Currency)
+	if err != nil {
+		return nil, err
+	}
+
 	if expense.DateISO.IsZero() {
 		expense.DateISO = existingExpense.DateISO
 		expense.Date = existingExpense.Date
 		expense.Time = existingExpense.Time
 	}
 
-	if expense.ReceiptImageURL == nil {
-		expense.ReceiptImageURL = existingExpense.ReceiptImageURL
-	}
-	if len(expense.ReceiptItems) == 0 {
+	if len(expense.ReceiptItems) == 0 && expense.Type == models.ExpenseTypeItemized {
 		expense.ReceiptItems = existingExpense.ReceiptItems
 	}
 
@@ -227,12 +244,18 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 	if err := s.validateExpenseAmounts(expense, splits); err != nil {
 		return nil, err
 	}
+	if err := s.checkParticipants(ctx, expense, splits, existingExpense); err != nil {
+		return nil, err
+	}
+	roundToCents(expense, splits)
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)
 
-		if err := txRepo.Update(ctx, expense); err != nil {
+		if updated, err := txRepo.Update(ctx, expense); err != nil {
 			return apperrors.DatabaseError("updating expense", err)
+		} else if !updated {
+			return apperrors.ExpenseChanged()
 		}
 
 		if err := txRepo.DeletePayers(ctx, expenseID); err != nil {
@@ -342,4 +365,92 @@ func (s *expenseService) Delete(ctx context.Context, expenseID, userID string) e
 
 	zap.L().Info("Expense deleted successfully", zap.String("expense_id", expenseID))
 	return nil
+}
+
+// checkParticipants stops money from being recorded against people outside the group.
+// People who left can stay on an expense they were already part of.
+func (s *expenseService) checkParticipants(ctx context.Context, expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
+	members, err := s.groupRepo.GetMembers(ctx, expense.GroupID)
+	if err != nil {
+		return apperrors.DatabaseError("getting group members", err)
+	}
+	allowed := make(map[string]bool)
+	for _, member := range members {
+		allowed[member.ID] = true
+	}
+	if existing != nil {
+		for _, payer := range existing.Payers {
+			allowed[payer.UserID] = true
+		}
+		for _, split := range existing.Splits {
+			allowed[split.UserID] = true
+		}
+		for _, item := range existing.ReceiptItems {
+			for _, assignment := range item.Assignments {
+				allowed[assignment.UserID] = true
+			}
+		}
+	}
+
+	paid, owes := make(map[string]bool), make(map[string]bool)
+	for _, payer := range expense.Payers {
+		if !allowed[payer.UserID] || paid[payer.UserID] || payer.AmountPaid < 0 {
+			return apperrors.InvalidRequest("Everyone who paid must be in the group, once, with an amount.")
+		}
+		paid[payer.UserID] = true
+	}
+	for _, split := range splits {
+		if !allowed[split.UserID] || owes[split.UserID] || split.Amount < 0 {
+			return apperrors.InvalidRequest("Everyone in the split must be in the group, once, with an amount.")
+		}
+		owes[split.UserID] = true
+	}
+	for _, item := range expense.ReceiptItems {
+		for _, assignment := range item.Assignments {
+			if !allowed[assignment.UserID] {
+				return apperrors.InvalidRequest("Receipt items can only be assigned to people in the group.")
+			}
+		}
+	}
+	if expense.Category != models.TransactionCategoryExpense && (len(expense.Payers) != 1 || len(splits) != 1 || paid[splits[0].UserID]) {
+		return apperrors.InvalidRequest("A payment needs one payer and a different recipient.")
+	}
+
+	// The single payer is also stored on the expense itself, where it decides "you paid" or
+	// "you received".
+	expense.PaidByUserID = nil
+	if len(expense.Payers) == 1 {
+		expense.PaidByUserID = &expense.Payers[0].UserID
+	}
+	return nil
+}
+
+// roundToCents makes stored amounts add up exactly. Shares such as 49.995 would each be
+// rounded by the database and leave a cent that nobody owes and nobody can settle.
+func roundToCents(expense *models.Expense, splits []models.ExpenseSplit) {
+	total := math.Round(expense.TotalAmount * RoundingFactor)
+	expense.TotalAmount = total / RoundingFactor
+
+	round := func(n int, amount func(i int) *float64) {
+		left := total
+		order, fractions := make([]int, n), make([]float64, n)
+		for i := range n {
+			exact := *amount(i) * RoundingFactor
+			cents := math.Floor(exact + 1e-6)
+			order[i], fractions[i] = i, exact-cents
+			left -= cents
+			*amount(i) = cents / RoundingFactor
+		}
+		// Whoever lost the most to rounding down gets a cent back first.
+		slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(fractions[b], fractions[a]) })
+		for _, i := range order {
+			if left < 1 {
+				return
+			}
+			*amount(i) = math.Round(*amount(i)*RoundingFactor+1) / RoundingFactor
+			left--
+		}
+	}
+	round(len(expense.Payers), func(i int) *float64 { return &expense.Payers[i].AmountPaid })
+	round(len(splits), func(i int) *float64 { return &splits[i].Amount })
 }

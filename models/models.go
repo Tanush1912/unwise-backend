@@ -5,6 +5,8 @@ import (
 )
 
 type User struct {
+	// workaround: as in DashboardGroup, the balance in the group's default currency.
+	Balance       float64    `json:"balance"`
 	ID            string     `json:"id" db:"id"`
 	Email         string     `json:"email" db:"email"`
 	Name          string     `json:"name" db:"name"`
@@ -14,7 +16,6 @@ type User struct {
 	ClaimedAt     *time.Time `json:"claimed_at,omitempty" db:"claimed_at"`
 	CreatedAt     time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at" db:"updated_at"`
-	Balance       float64    `json:"balance,omitempty"`
 }
 
 type Currency struct {
@@ -47,9 +48,6 @@ type Group struct {
 	UpdatedAt       time.Time `json:"updated_at" db:"updated_at"`
 	MemberCount     int       `json:"member_count,omitempty" db:"member_count"`
 	Members         []User    `json:"members,omitempty"`
-	Balances        []Balance `json:"balances,omitempty"`
-	TotalSpend      float64   `json:"total_spend,omitempty"`
-	HasDebts        bool      `json:"has_debts,omitempty"`
 }
 
 type TransactionCategory string
@@ -148,70 +146,13 @@ type Balance struct {
 	OwedToUserID *string `json:"owed_to_user_id,omitempty"`
 }
 
-type GroupMemberWithBalance struct {
-	ID        string  `json:"id"`
-	Name      string  `json:"name"`
-	Email     string  `json:"email"`
-	AvatarURL *string `json:"avatar_url,omitempty"`
-	Balance   float64 `json:"balance"`
-}
-
-type GroupSummary struct {
-	TotalNet float64      `json:"total_net"`
-	State    BalanceState `json:"state"`
-}
-
-type GroupWithBalances struct {
-	ID           string                   `json:"id"`
-	Name         string                   `json:"name"`
-	Type         GroupType                `json:"type,omitempty"`
-	CreatedAt    time.Time                `json:"created_at,omitempty"`
-	UpdatedAt    time.Time                `json:"updated_at,omitempty"`
-	Members      []GroupMemberWithBalance `json:"members"`
-	Summary      GroupSummary             `json:"summary"`
-	MemberCount  int                      `json:"member_count,omitempty"`
-	TotalBalance float64                  `json:"total_balance,omitempty"`
-}
-
-type UserBalance struct {
-	UserID     string        `json:"user_id"`
-	NetBalance float64       `json:"net_balance"`
-	OwesTo     []OwesToEntry `json:"owes_to"`
-}
-
-type OwesToEntry struct {
-	UserID string  `json:"user_id"`
-	Amount float64 `json:"amount"`
-}
-
-type GroupBalancesResponse struct {
-	TotalGroupSpending float64       `json:"total_group_spending"`
-	UserBalances       []UserBalance `json:"user_balances"`
-}
-
-type BalanceState string
-
-const (
-	BalanceStateOwed    BalanceState = "OWED"
-	BalanceStateOwes    BalanceState = "OWES"
-	BalanceStateSettled BalanceState = "SETTLED"
-)
-
-type BalanceSummary struct {
-	UserID          string       `json:"user_id"`
-	TotalNet        float64      `json:"total_net"`
-	TotalOwedToUser float64      `json:"total_owed_to_user"`
-	TotalUserOwes   float64      `json:"total_user_owes"`
-	CountOwedToUser int          `json:"count_owed_to_user"`
-	CountUserOwes   int          `json:"count_user_owes"`
-	State           BalanceState `json:"state"`
-}
-
 type DebtEdge struct {
 	FromUser UserInfo `json:"from_user"`
 	ToUser   UserInfo `json:"to_user"`
 	Amount   float64  `json:"amount"`
 	Currency string   `json:"currency"`
+	// Set on debts converted into one currency: the exact debts behind the estimate.
+	Parts []Settlement `json:"parts,omitempty"`
 }
 
 type UserInfo struct {
@@ -221,8 +162,7 @@ type UserInfo struct {
 }
 
 type GroupBalancesEdgeResponse struct {
-	Summary BalanceSummary `json:"summary"`
-	Debts   []DebtEdge     `json:"debts"`
+	Debts []DebtEdge `json:"debts"`
 }
 
 type Settlement struct {
@@ -241,6 +181,7 @@ type ReceiptParseResult struct {
 	ServiceCharge    float64           `json:"service_charge"`
 	Total            float64           `json:"total"`
 	PricesIncludeTax bool              `json:"prices_include_tax"`
+	Currency         string            `json:"currency"`
 }
 
 type ReceiptItemData struct {
@@ -262,20 +203,23 @@ type DashboardUserInfo struct {
 }
 
 type DashboardMetrics struct {
-	TotalNetBalance float64 `json:"total_net_balance"`
-	TotalYouOwe     float64 `json:"total_you_owe"`
-	TotalYouAreOwed float64 `json:"total_you_are_owed"`
-	TotalBalances []CurrencyAmount `json:"total_balances,omitempty"`
-	BalancesOwed  []CurrencyAmount `json:"balances_owed,omitempty"`
-	BalancesOwe   []CurrencyAmount `json:"balances_owe,omitempty"`
+	TotalNetBalance float64          `json:"total_net_balance"`
+	TotalYouOwe     float64          `json:"total_you_owe"`
+	TotalYouAreOwed float64          `json:"total_you_are_owed"`
+	TotalBalances   []CurrencyAmount `json:"total_balances,omitempty"`
+	BalancesOwed    []CurrencyAmount `json:"balances_owed,omitempty"`
+	BalancesOwe     []CurrencyAmount `json:"balances_owe,omitempty"`
 }
 
 type DashboardGroup struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
-	AvatarURL        *string   `json:"avatar_url,omitempty"`
-	MyBalanceInGroup float64   `json:"my_balance_in_group"`
-	LastActivityAt   time.Time `json:"last_activity_at"`
+	// workaround: pages opened before the multi-currency release read this; remove once that is out everywhere.
+	MyBalanceInGroup float64          `json:"my_balance_in_group"`
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	AvatarURL        *string          `json:"avatar_url,omitempty"`
+	Currency         string           `json:"currency"`
+	Balances         []CurrencyAmount `json:"balances"`
+	LastActivityAt   time.Time        `json:"last_activity_at"`
 }
 
 type Comment struct {
@@ -301,6 +245,7 @@ type DashboardActivity struct {
 	ID              string    `json:"id"`
 	Description     string    `json:"description"`
 	Amount          float64   `json:"amount"`
+	Currency        string    `json:"currency"`
 	Type            string    `json:"type"`
 	ActionText      string    `json:"action_text"`
 	ReceiptImageURL *string   `json:"receipt_image_url,omitempty"`
@@ -323,8 +268,8 @@ type FriendGroupBalance struct {
 type FriendWithBalance struct {
 	UserInfo
 	Email         string               `json:"email"`
-	NetBalance    float64              `json:"net_balance"`        
-	Balances      []CurrencyAmount     `json:"balances,omitempty"` 
+	NetBalance    float64              `json:"net_balance"`
+	Balances      []CurrencyAmount     `json:"balances,omitempty"`
 	Groups        []DashboardGroup     `json:"groups"`
 	GroupBalances []FriendGroupBalance `json:"group_balances"`
 }
@@ -332,8 +277,20 @@ type FriendWithBalance struct {
 type DebtExplanation struct {
 	TransactionID string `json:"transaction_id"`
 	Explanation   string `json:"explanation"`
+	// Who pays whom in this currency, just before and just after the entry.
+	Before []DebtEdge `json:"before"`
+	After  []DebtEdge `json:"after"`
 }
 
 type ExplanationRequest struct {
 	TransactionID string `json:"transaction_id"`
+}
+
+// Award is a fun fact about a group, computed from its expenses.
+type Award struct {
+	Key     string   `json:"key"`
+	Title   string   `json:"title"`
+	Stat    string   `json:"stat"`
+	UserIDs []string `json:"user_ids"`
+	Date    string   `json:"date,omitempty"`
 }
