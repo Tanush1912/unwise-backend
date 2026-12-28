@@ -650,7 +650,7 @@ type TabTile struct {
 	Kind string `json:"kind"`
 	// Counts holds how many each person had, by user ID.
 	Counts map[string]int `json:"counts"`
-	// IsShared means that everyone on it shares one plate, so it was ordered as often as whoever had the most.
+	// IsShared means one plate for everyone on it, so each count is 1. Another plate is another tile.
 	IsShared bool `json:"is_shared"`
 }
 

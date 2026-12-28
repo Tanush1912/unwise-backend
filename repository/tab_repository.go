@@ -82,7 +82,9 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 		SELECT t.id, t.name, t.emoji, t.kind, COALESCE(c.counts, '{}'), t.is_shared FROM tab_tiles t
 		LEFT JOIN (
 			SELECT tile_id, jsonb_object_agg(user_id, n) counts
-			FROM (SELECT tile_id, user_id, COUNT(*) n FROM tab_taps WHERE tab_id = $1 AND removed_by IS NULL GROUP BY tile_id, user_id) x GROUP BY tile_id
+			-- A shared tile is one plate: whoever is on it is on it once, however often they tapped.
+			FROM (SELECT p.tile_id, p.user_id, CASE WHEN bool_or(s.is_shared) THEN 1 ELSE COUNT(*) END n FROM tab_taps p JOIN tab_tiles s ON s.id = p.tile_id
+				WHERE p.tab_id = $1 AND p.removed_by IS NULL GROUP BY p.tile_id, p.user_id) x GROUP BY tile_id
 		) c ON c.tile_id = t.id
 		WHERE t.tab_id = $1 ORDER BY t.created_at, t.id`, id)
 	if err != nil {
@@ -181,7 +183,7 @@ func (r *TabRepository) Tap(ctx context.Context, tabID, id, tileID string, userI
 	return isAdded, err
 }
 
-// Untap takes back the last one of the tile for each person. Repeating a request changes nothing.
+// Untap takes back the last one of the tile for each person, or takes them off a shared plate. Repeating a request changes nothing.
 func (r *TabRepository) Untap(ctx context.Context, tabID, id, tileID string, userIDs []string) error {
 	return r.db.WithTx(ctx, func(q database.Querier) error {
 		// One at a time, so that a repeated request sees what the first one did.
@@ -191,8 +193,11 @@ func (r *TabRepository) Untap(ctx context.Context, tabID, id, tileID string, use
 		_, err := q.Exec(ctx, `
 			UPDATE tab_taps t SET removed_by = $2::varchar || ':' || t.user_id, removed_at = NOW()
 			WHERE t.id IN (
-				SELECT DISTINCT ON (user_id) id FROM tab_taps
-				WHERE tab_id = $1 AND tile_id = $3 AND user_id = ANY($4) AND removed_by IS NULL ORDER BY user_id, created_at DESC
+				SELECT id FROM (
+					SELECT p.id, s.is_shared, ROW_NUMBER() OVER (PARTITION BY p.user_id ORDER BY p.created_at DESC, p.id) AS n
+					FROM tab_taps p JOIN tab_tiles s ON s.id = p.tile_id
+					WHERE p.tab_id = $1 AND p.tile_id = $3 AND p.user_id = ANY($4) AND p.removed_by IS NULL
+				) x WHERE n = 1 OR is_shared
 			) AND NOT EXISTS (SELECT 1 FROM tab_taps d WHERE d.tab_id = $1 AND d.removed_by = $2::varchar || ':' || t.user_id)`, tabID, id, tileID, userIDs)
 		if err != nil {
 			return fmt.Errorf("removing taps: %w", err)
