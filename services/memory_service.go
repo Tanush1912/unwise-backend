@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -73,23 +74,15 @@ func NewMemoryService(memoryRepo *repository.MemoryRepository, expenseRepo repos
 // Receipts returns a link to the photo of every scanned bill in the group, by the ID of the bill. What
 // is stored with the bill only names the photo, and opens nothing.
 func (s *MemoryService) Receipts(ctx context.Context, groupID string) (map[string]string, error) {
-	stored, err := s.memoryRepo.Receipts(ctx, groupID)
+	names, err := s.memoryRepo.Receipts(ctx, groupID, s.receipts.bucket)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting receipts", err)
 	}
-	links, names, paths := map[string]string{}, map[string]string{}, []string{}
-	for expenseID, url := range stored {
-		if _, name, isOurs := strings.Cut(url, "/object/public/"+s.receipts.bucket+"/"); isOurs {
-			names[expenseID] = name
-			paths = append(paths, name)
-		} else {
-			links[expenseID] = url
-		}
-	}
-	urls, err := s.receipts.sign(ctx, paths)
+	urls, err := s.receipts.sign(ctx, slices.Collect(maps.Values(names)))
 	if err != nil {
 		return nil, apperrors.StorageError("making links to receipts", err)
 	}
+	links := map[string]string{}
 	for expenseID, name := range names {
 		if urls[name] != "" {
 			links[expenseID] = urls[name]

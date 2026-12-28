@@ -56,6 +56,13 @@ var wholeUnitCurrencies = map[string]bool{
 	"UGX": true, "VUV": true, "XOF": true, "YER": true,
 }
 
+// noSmallerUnit are those that have nothing smaller at all. A card can still be charged 100.50 forint.
+// Keep in sync with lib/currency.ts of the site.
+var noSmallerUnit = map[string]bool{
+	"BIF": true, "CLP": true, "DJF": true, "GNF": true, "ISK": true, "JPY": true, "KMF": true, "KRW": true,
+	"PYG": true, "RWF": true, "UGX": true, "VND": true, "VUV": true, "XAF": true, "XOF": true, "XPF": true,
+}
+
 func formatMoney(amount float64, currency string) string {
 	symbol, ok := currencySymbols[currency]
 	if !ok {
@@ -79,7 +86,7 @@ func formatMoney(amount float64, currency string) string {
 
 // hasFraction reports an amount that nobody can pay, like 100.50 yen.
 func hasFraction(amount float64, currency string) bool {
-	return wholeUnitCurrencies[currency] && math.Abs(amount-math.Round(amount)) > 0.001
+	return noSmallerUnit[currency] && math.Abs(amount-math.Round(amount)) > 0.001
 }
 
 func fractionError(currency string) error {
@@ -89,7 +96,7 @@ func fractionError(currency string) error {
 // checkWholeUnits refuses new amounts with a fraction where there is none. Bills from before this
 // was checked can still get another name or date.
 func checkWholeUnits(expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
-	if !wholeUnitCurrencies[expense.Currency] {
+	if !noSmallerUnit[expense.Currency] {
 		return nil
 	}
 	is := versionOf(expense, splits)

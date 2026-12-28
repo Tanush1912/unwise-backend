@@ -73,12 +73,19 @@ func (r *MemoryRepository) Save(ctx context.Context, groupID, expenseID string, 
 	return nil
 }
 
-// Receipts returns what is stored about the photo of every scanned bill. A photo that an older bill of
-// another group has is left out, so that nobody gets to see it by naming it in a bill of their own.
-func (r *MemoryRepository) Receipts(ctx context.Context, groupID string) (map[string]string, error) {
+// Receipts returns the name of the photo of every scanned bill. A photo belongs to the group whose bill had it
+// first, also when that bill is deleted by now. Anywhere else it is left out, so that nobody gets to see it by
+// naming it in a bill of their own.
+func (r *MemoryRepository) Receipts(ctx context.Context, groupID, bucket string) (map[string]string, error) {
 	rows, err := r.db.Pool.Query(ctx, `
-		SELECT e.id, e.receipt_image_url FROM expenses e WHERE e.group_id = $1 AND COALESCE(e.receipt_image_url, '') <> ''
-		AND NOT EXISTS (SELECT 1 FROM expenses o WHERE o.receipt_image_url = e.receipt_image_url AND o.group_id <> e.group_id AND o.created_at < e.created_at)`, groupID)
+		WITH used AS (
+			SELECT group_id, created_at, receipt_image_url AS url FROM expenses
+			UNION ALL SELECT group_id, created_at, after->>'receipt_image_url' FROM expense_history
+			UNION ALL SELECT group_id, created_at, before->>'receipt_image_url' FROM expense_history
+		), photos AS (SELECT group_id, created_at, substring(url FROM $2) AS name FROM used)
+		SELECT id, name FROM (SELECT id, created_at, substring(receipt_image_url FROM $2) AS name FROM expenses WHERE group_id = $1) e
+		WHERE name IS NOT NULL AND (SELECT p.group_id FROM photos p WHERE p.name = e.name ORDER BY p.created_at LIMIT 1) = $1`,
+		groupID, `^https?://[^?#]+/object/public/`+bucket+`/([A-Za-z0-9_-]+)$`)
 	if err != nil {
 		return nil, fmt.Errorf("getting receipts: %w", err)
 	}

@@ -96,32 +96,91 @@ const (
 
 func (r SplitwiseRow) isPayment() bool { return strings.EqualFold(r.Category, "payment") }
 
-func rowKey(date, description string, amount float64, currency string, isPayment bool) string {
-	return fmt.Sprintf("%s|%s|%.2f|%s|%t", date, strings.ToLower(strings.Join(strings.Fields(description), " ")), amount, currency, isPayment)
+// billKey is the same for a row and for the bill it became. It includes who is better or worse off by how
+// much: two people can both have paid a taxi of the same price on the same day.
+func billKey(date, description string, amount float64, currency string, isPayment bool, nets map[string]int) string {
+	key := fmt.Sprintf("%s|%s|%.2f|%s|%t", date, strings.ToLower(strings.Join(strings.Fields(description), " ")), amount, currency, isPayment)
+	for _, id := range slices.Sorted(maps.Keys(nets)) {
+		if nets[id] != 0 {
+			key += fmt.Sprintf("|%s %d", id, nets[id])
+		}
+	}
+	return key
+}
+
+func toCents(amount float64) int { return int(math.Round(amount * RoundingFactor)) }
+
+func netsOf(payers, splits []models.VersionShare) map[string]int {
+	nets := map[string]int{}
+	for _, p := range payers {
+		nets[p.UserID] += toCents(p.Amount)
+	}
+	for _, s := range splits {
+		nets[s.UserID] -= toCents(s.Amount)
+	}
+	return nets
 }
 
 // findRepeated marks the rows that are in the group already. Each bill there stands for one row, so two
 // equal coffees in a file are both new the first time, and both repeated the second time. A bill that was
 // corrected since is still known by what it was when it was added.
-func findRepeated(rows []SplitwiseRow, known []repository.KnownBill) []bool {
+func findRepeated(rows []SplitwiseRow, known []repository.KnownBill, idOf func(name string) string) []bool {
 	bills := map[string][]int{}
 	for i, bill := range known {
-		now := rowKey(bill.Date, bill.Description, bill.Amount, bill.Currency, bill.IsPayment)
+		now := billKey(bill.Now.Date, bill.Now.Description, bill.Now.Amount, bill.Now.Currency, bill.IsPayment, netsOf(bill.Now.Payers, bill.Now.Splits))
 		bills[now] = append(bills[now], i)
-		if first := rowKey(bill.FirstDate, bill.FirstDescription, bill.FirstAmount, bill.FirstCurrency, bill.IsPayment); first != now {
+		if first := billKey(bill.First.Date, bill.First.Description, bill.First.Amount, bill.First.Currency, bill.IsPayment, netsOf(bill.First.Payers, bill.First.Splits)); first != now {
 			bills[first] = append(bills[first], i)
 		}
 	}
-	used, repeated := make([]bool, len(known)), make([]bool, len(rows))
+	keys := make([]string, len(rows))
 	for i, row := range rows {
-		for _, bill := range bills[rowKey(row.Date.Format(time.DateOnly), row.Description, row.Cost, row.Currency, row.isPayment())] {
-			if !used[bill] {
-				used[bill], repeated[i] = true, true
-				break
+		nets := map[string]int{}
+		for name, balance := range row.Balances {
+			nets[idOf(name)] += toCents(balance)
+		}
+		keys[i] = billKey(row.Date.Format(time.DateOnly), row.Description, row.Cost, row.Currency, row.isPayment(), nets)
+	}
+	// A bill can fit two rows, by what it is and by what it was. Whoever has it already then looks for
+	// another one, so that as many rows as possible find theirs.
+	rowOf := map[int]int{}
+	var find func(row int, seen map[int]bool) bool
+	find = func(row int, seen map[int]bool) bool {
+		for _, bill := range bills[keys[row]] {
+			if seen[bill] {
+				continue
+			}
+			seen[bill] = true
+			if other, isTaken := rowOf[bill]; !isTaken || find(other, seen) {
+				rowOf[bill] = row
+				return true
 			}
 		}
+		return false
+	}
+	for i := range rows {
+		find(i, map[int]bool{})
+	}
+	repeated := make([]bool, len(rows))
+	for _, row := range rowOf {
+		repeated[row] = true
 	}
 	return repeated
+}
+
+// personIn finds out who a name in the file is: whoever it was matched to, or else whoever has that name.
+func personIn(members []models.User, mapping map[string]*string) func(name string) string {
+	return func(name string) string {
+		if id := mapping[name]; id != nil && *id != "" {
+			return *id
+		}
+		for _, m := range members {
+			if strings.EqualFold(strings.TrimSpace(m.Name), name) {
+				return m.ID
+			}
+		}
+		return "new " + name
+	}
 }
 
 func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID string, file io.Reader) (*SplitwisePreviewResult, error) {
@@ -187,17 +246,6 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 		}
 	}
 
-	known, err := s.expenseRepo.KnownBills(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("getting bills", err)
-	}
-	repeated := []RepeatedRow{}
-	for i, isRepeated := range findRepeated(rows, known) {
-		if isRepeated {
-			repeated = append(repeated, RepeatedRow{Date: rows[i].Date.Format(time.DateOnly), Description: rows[i].Description, Amount: rows[i].Cost, Currency: rows[i].Currency})
-		}
-	}
-
 	groupMembers, err := s.groupRepo.GetMembers(ctx, groupID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting group members", err)
@@ -215,6 +263,17 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 				suggestedMappings[csvMember] = &id
 				break
 			}
+		}
+	}
+
+	known, err := s.expenseRepo.KnownBills(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting bills", err)
+	}
+	repeated := []RepeatedRow{}
+	for i, isRepeated := range findRepeated(rows, known, personIn(groupMembers, suggestedMappings)) {
+		if isRepeated {
+			repeated = append(repeated, RepeatedRow{Date: rows[i].Date.Format(time.DateOnly), Description: rows[i].Description, Amount: rows[i].Cost, Currency: rows[i].Currency})
 		}
 	}
 
@@ -320,7 +379,7 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 			if err != nil {
 				return fmt.Errorf("getting bills: %w", err)
 			}
-			repeated = findRepeated(rows, known)
+			repeated = findRepeated(rows, known, personIn(members, memberMapping))
 		}
 		// Nobody needs a guest whose bills are all left out.
 		isNeeded := func(name string) bool { return !slices.Contains(repeated, true) || hasNewRow(rows, repeated, name) }

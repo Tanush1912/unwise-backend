@@ -18,14 +18,8 @@ import (
 
 // KnownBill is a bill as it is now, and as it was when it was added.
 type KnownBill struct {
-	Date, Description string
-	Amount            float64
-	Currency          string
-	IsPayment         bool
-	FirstDate         string
-	FirstDescription  string
-	FirstAmount       float64
-	FirstCurrency     string
+	IsPayment  bool
+	Now, First models.ExpenseVersion
 }
 
 type ExpenseRepository interface {
@@ -705,12 +699,13 @@ func amountPattern(text string) string {
 
 func (r *expenseRepository) KnownBills(ctx context.Context, groupID string) ([]KnownBill, error) {
 	rows, err := r.getQuerier().Query(ctx, `
-		SELECT e.date_only::TEXT, e.description, e.total_amount::FLOAT8, e.currency, e.category <> 'EXPENSE',
-		       COALESCE(h.after->>'date', e.date_only::TEXT), COALESCE(h.after->>'description', e.description),
-		       COALESCE((h.after->>'amount')::FLOAT8, e.total_amount::FLOAT8), COALESCE(h.after->>'currency', e.currency)
-		FROM expenses e LEFT JOIN LATERAL (
-			SELECT after FROM expense_history WHERE expense_id = e.id AND action = 'added' ORDER BY created_at LIMIT 1
-		) h ON TRUE WHERE e.group_id = $1 ORDER BY e.created_at, e.id`, groupID)
+		SELECT e.category <> 'EXPENSE', now.version, COALESCE((
+			SELECT after FROM expense_history WHERE expense_id = e.id AND action = 'added' ORDER BY created_at LIMIT 1), now.version)
+		FROM expenses e, LATERAL (SELECT jsonb_build_object(
+			'date', e.date_only::TEXT, 'description', e.description, 'amount', e.total_amount, 'currency', e.currency,
+			'payers', COALESCE((SELECT jsonb_agg(jsonb_build_object('user_id', p.user_id, 'amount', p.amount_paid)) FROM expense_payers p WHERE p.expense_id = e.id), '[]'),
+			'splits', COALESCE((SELECT jsonb_agg(jsonb_build_object('user_id', s.user_id, 'amount', s.amount)) FROM expense_splits s WHERE s.expense_id = e.id), '[]')) AS version) now
+		WHERE e.group_id = $1 ORDER BY e.created_at, e.id`, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("getting known bills: %w", err)
 	}

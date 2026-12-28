@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -663,10 +664,6 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		if err != nil {
 			return nil, err
 		}
-		// A debt from an old bill can have a fraction, and then it has to be possible to pay it.
-		if hasFraction(payment.Amount, currency) && !mustBeOwed && (payerNet == nil || !hasFraction(*payerNet, currency)) {
-			return nil, fractionError(currency)
-		}
 
 		id := uuid.New().String()
 		expenses = append(expenses, models.Expense{
@@ -694,10 +691,18 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		}
 		var debts []models.Settlement
 		var couples couples
-		if mustBeOwed || payerNet != nil {
+		isFraction := func(e models.Expense) bool { return hasFraction(e.TotalAmount, e.Currency) }
+		if mustBeOwed || payerNet != nil || slices.ContainsFunc(expenses, isFraction) {
 			balances, err := txRepo.GetGroupMemberBalances(ctx, groupID)
 			if err != nil {
 				return apperrors.DatabaseError("getting group member balances", err)
+			}
+			// Old bills can have left half a yen somewhere, and then it has to be possible to pay it.
+			for _, e := range expenses {
+				hasOld := slices.ContainsFunc(slices.Collect(maps.Values(balances)), func(b map[string]float64) bool { return hasFraction(b[e.Currency], e.Currency) })
+				if isFraction(e) && !hasOld {
+					return fractionError(e.Currency)
+				}
 			}
 			if couples, err = loadCouples(ctx, groupRepo, groupID); err != nil {
 				return err
