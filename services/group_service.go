@@ -652,7 +652,8 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		}
 		// The database would store half a cent as a whole one, after the check against the debt.
 		cents := math.Round(payment.Amount * RoundingFactor)
-		if cents < 1 || math.Abs(payment.Amount*RoundingFactor-cents) > 1e-4 {
+		// Above ten billion, multiplying is less exact than that, so an exact amount always counts.
+		if cents < 1 || math.Abs(payment.Amount*RoundingFactor-cents) > 1e-4 && cents/RoundingFactor != payment.Amount {
 			return nil, apperrors.InvalidRequest("Amounts can have two decimals.")
 		}
 		currency, err := resolveCurrency(ctx, s.groupRepo, groupID, payment.Currency)
