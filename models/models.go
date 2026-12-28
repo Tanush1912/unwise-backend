@@ -40,9 +40,11 @@ const (
 )
 
 type Group struct {
-	ID              string    `json:"id" db:"id"`
-	Name            string    `json:"name" db:"name"`
-	Type            GroupType `json:"type" db:"type"`
+	ID   string    `json:"id" db:"id"`
+	Name string    `json:"name" db:"name"`
+	Type GroupType `json:"type" db:"type"`
+	// IsTypePicked is false when nobody said what kind of group it is.
+	IsTypePicked    bool      `json:"is_type_picked"`
 	DefaultCurrency string    `json:"default_currency" db:"default_currency"`
 	AvatarURL       *string   `json:"avatar_url,omitempty" db:"avatar_url"`
 	CreatedAt       time.Time `json:"created_at" db:"created_at"`
@@ -468,24 +470,29 @@ type Wrapped struct {
 	Offer string `json:"offer,omitempty"`
 	// OfferKey changes with every new offer, so that people see each one once.
 	OfferKey string `json:"offer_key,omitempty"`
-	Bills    int    `json:"bills"`
+	// GroupType is what someone picked, or what the bills look like. Empty when they do not say.
+	GroupType GroupType `json:"group_type,omitempty"`
+	Bills     int       `json:"bills"`
 	// Everything below is missing when there are too few bills to say anything.
 	*WrappedFacts
 }
 
 type WrappedFacts struct {
-	From       string          `json:"from"`
-	To         string          `json:"to"`
-	Currency   string          `json:"currency"`
-	IsEstimate bool            `json:"is_estimate"`
-	Total      float64         `json:"total"`
-	People     int             `json:"people"`
-	Days       []WrappedDay    `json:"days"`
-	WorstDay   string          `json:"worst_day,omitempty"`
-	Payers     []WrappedPerson `json:"payers"`
-	TopPayer   string          `json:"top_payer,omitempty"`
-	Biggest    WrappedBill     `json:"biggest"`
-	NeverPaid  *WrappedPerson  `json:"never_paid,omitempty"`
+	From       string  `json:"from"`
+	To         string  `json:"to"`
+	Currency   string  `json:"currency"`
+	IsEstimate bool    `json:"is_estimate"`
+	Total      float64 `json:"total"`
+	People     int     `json:"people"`
+	// Days are whole months, like "2026-03", when the story is that long.
+	Days []WrappedDay `json:"days"`
+	// Night has every bill with its time when all of them are from one night.
+	Night     []WrappedLine   `json:"night,omitempty"`
+	WorstDay  string          `json:"worst_day,omitempty"`
+	Payers    []WrappedPerson `json:"payers"`
+	TopPayer  string          `json:"top_payer,omitempty"`
+	Biggest   WrappedBill     `json:"biggest"`
+	NeverPaid *WrappedPerson  `json:"never_paid,omitempty"`
 }
 
 type WrappedDay struct {
@@ -508,6 +515,7 @@ type WrappedBill struct {
 
 // WrappedLine is an item from the receipt or, without a receipt, someone's share.
 type WrappedLine struct {
+	Time   string  `json:"time,omitempty"`
 	Name   string  `json:"name,omitempty"`
 	UserID string  `json:"user_id,omitempty"`
 	Amount float64 `json:"amount"`

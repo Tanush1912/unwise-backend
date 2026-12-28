@@ -28,7 +28,18 @@ type CreateGroupRequest struct {
 }
 
 type UpdateGroupRequest struct {
-	Name string `json:"name"`
+	// Either can be left out.
+	Name string           `json:"name"`
+	Type models.GroupType `json:"type"`
+}
+
+// pickedType is empty when nothing, or nothing that exists, was picked.
+func pickedType(t models.GroupType) models.GroupType {
+	switch t = models.GroupType(strings.ToUpper(string(t))); t {
+	case models.GroupTypeTrip, models.GroupTypeHome, models.GroupTypeCouple, models.GroupTypeOther:
+		return t
+	}
+	return ""
 }
 
 type AddMemberRequest struct {
@@ -105,14 +116,7 @@ func (h *Handlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	groupType := models.GroupType(strings.ToUpper(string(req.Type)))
-	switch groupType {
-	case models.GroupTypeTrip, models.GroupTypeHome, models.GroupTypeCouple, models.GroupTypeOther:
-	default:
-		groupType = models.GroupTypeOther
-	}
-
-	group, err := h.groupService.Create(r.Context(), userID, name, groupType, strings.TrimSpace(strings.ToUpper(req.Currency)), req.MemberEmails)
+	group, err := h.groupService.Create(r.Context(), userID, name, pickedType(req.Type), strings.TrimSpace(strings.ToUpper(req.Currency)), req.MemberEmails)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -142,17 +146,17 @@ func (h *Handlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
+	name, groupType := strings.TrimSpace(req.Name), pickedType(req.Type)
+	if name == "" && groupType == "" {
 		handleError(w, apperrors.MissingRequiredField("Group name"))
 		return
 	}
-	if len(name) < services.MinGroupNameLength || len(name) > services.MaxGroupNameLength {
+	if name != "" && (len(name) < services.MinGroupNameLength || len(name) > services.MaxGroupNameLength) {
 		handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Group name must be between %d and %d characters.", services.MinGroupNameLength, services.MaxGroupNameLength)))
 		return
 	}
 
-	group, err := h.groupService.Update(r.Context(), groupID, userID, name)
+	group, err := h.groupService.Update(r.Context(), groupID, userID, name, groupType)
 	if err != nil {
 		handleError(w, err)
 		return
