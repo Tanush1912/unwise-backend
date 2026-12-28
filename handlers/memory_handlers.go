@@ -23,6 +23,9 @@ func (h *MemoryHandlers) RegisterRoutes(r chi.Router) {
 	r.Get("/groups/{groupID}/memories", handle(h.member, func(ctx context.Context, groupID string, _ struct{}) (any, error) {
 		return h.memoryService.ByGroup(ctx, groupID)
 	}))
+	r.Get("/groups/{groupID}/receipts", handle(h.member, func(ctx context.Context, groupID string, _ struct{}) (any, error) {
+		return h.memoryService.Receipts(ctx, groupID)
+	}))
 	r.Put("/expenses/{expenseID}/memory", h.save)
 	r.Post("/expenses/{expenseID}/photos", h.addPhoto)
 	r.Delete("/expenses/{expenseID}/photos/{photoID}", h.deletePhoto)

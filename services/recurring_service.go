@@ -172,6 +172,12 @@ func (s *RecurringService) Repeat(ctx context.Context, expenseID, userID, every,
 		if same, err := s.recurringRepo.ByID(ctx, *expense.RecurringID); err != nil {
 			return apperrors.DatabaseError("getting recurring bill", err)
 		} else if same != nil && same.Every == every {
+			// The next ones can have been changed from a later bill since.
+			if isLatest, err := s.recurringRepo.IsLatest(ctx, same.ID, expenseID); err != nil {
+				return apperrors.DatabaseError("getting recurring bill", err)
+			} else if !isLatest {
+				return nil
+			}
 			return s.Change(ctx, same.ID, userID, expenseID)
 		}
 	}

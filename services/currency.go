@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	apperrors "unwise-backend/errors"
+	"unwise-backend/models"
 	"unwise-backend/repository"
 )
 
@@ -73,6 +75,42 @@ func formatMoney(amount float64, currency string) string {
 		return symbol + whole
 	}
 	return symbol + whole + "." + fraction
+}
+
+// hasFraction reports an amount that nobody can pay, like 100.50 yen.
+func hasFraction(amount float64, currency string) bool {
+	return wholeUnitCurrencies[currency] && math.Abs(amount-math.Round(amount)) > 0.001
+}
+
+func fractionError(currency string) error {
+	return apperrors.InvalidRequest(currency + " has no smaller unit. Use whole amounts.")
+}
+
+// checkWholeUnits refuses new amounts with a fraction where there is none. Bills from before this
+// was checked can still get another name or date.
+func checkWholeUnits(expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
+	if !wholeUnitCurrencies[expense.Currency] {
+		return nil
+	}
+	is := versionOf(expense, splits)
+	if existing != nil {
+		if was := versionOf(existing, existing.Splits); was.Amount == is.Amount && was.Currency == is.Currency && sameShares(was.Payers, is.Payers) && sameShares(was.Splits, is.Splits) {
+			return nil
+		}
+	}
+	if hasFraction(expense.TotalAmount, expense.Currency) {
+		return fractionError(expense.Currency)
+	}
+	for _, share := range slices.Concat(is.Payers, is.Splits) {
+		if hasFraction(share.Amount, expense.Currency) {
+			return fractionError(expense.Currency)
+		}
+	}
+	return nil
+}
+
+func sameShares(a, b []models.VersionShare) bool {
+	return slices.EqualFunc(a, b, func(a, b models.VersionShare) bool { return a.UserID == b.UserID && a.Amount == b.Amount })
 }
 
 func normalizeCurrency(code string) string {

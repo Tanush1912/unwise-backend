@@ -18,7 +18,7 @@ func TestSplitwisePreviewKeepsCurrenciesApart(t *testing.T) {
 	csv := "Date,Description,Category,Cost,Currency,Ana,Ben\n" +
 		"2026-01-01,Lunch,Food,20,THB,10,-10\n" +
 		"2026-01-02,Taxi,Travel,5,,2.5,-2.5\n"
-	preview, err := (&importService{groupRepo: &euroGroupRepo{}}).PreviewSplitwiseCSV(context.Background(), "g", "u", strings.NewReader(csv))
+	preview, err := (&importService{expenseRepo: &mockExpenseRepo{}, groupRepo: &euroGroupRepo{}}).PreviewSplitwiseCSV(context.Background(), "g", "u", strings.NewReader(csv))
 	if err != nil {
 		t.Fatal(err)
 	}

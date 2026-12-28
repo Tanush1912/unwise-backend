@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
@@ -323,6 +324,8 @@ type SettleUpRequest struct {
 	Payments []models.Settlement `json:"payments"`
 	// What the payer was owed (or owed, below zero) on the screen where this was typed.
 	PayerNet *float64 `json:"payer_net"`
+	// The phone's time. Only its time zone counts: the server does not know which day it is there.
+	At *time.Time `json:"at"`
 }
 
 func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
@@ -348,7 +351,7 @@ func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
 		payments = []models.Settlement{{FromUserID: req.PayerID, ToUserID: req.ReceiverID, Amount: req.Amount, Currency: req.Currency}}
 	}
 
-	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments, len(req.Payments) > 0, req.PayerNet)
+	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments, len(req.Payments) > 0, req.PayerNet, req.At)
 	if err != nil {
 		handleError(w, err)
 		return

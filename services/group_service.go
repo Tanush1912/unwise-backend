@@ -33,7 +33,7 @@ type GroupService interface {
 	AddPlaceholderMember(ctx context.Context, groupID, userID, name string) error
 	RemoveMember(ctx context.Context, groupID, userID, memberToRemoveID string) error
 	GetTransactions(ctx context.Context, groupID, userID string) ([]models.Transaction, error)
-	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool, payerNet *float64) ([]models.Expense, error)
+	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool, payerNet *float64, at *time.Time) ([]models.Expense, error)
 	GetBalancesEdgeList(ctx context.Context, groupID, userID, convertTo string) (*models.GroupBalancesEdgeResponse, error)
 }
 
@@ -616,7 +616,7 @@ func netIn(debts []models.Settlement, userID, currency string) float64 {
 // spread over several currencies is never left half settled. With mustBeOwed, each one has to
 // match a current debt, so settling the same debt from two phones cannot reverse it.
 // With payerNet, the payer's balance has to be what the person who typed the payment saw.
-func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool, payerNet *float64) ([]models.Expense, error) {
+func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool, payerNet *float64, at *time.Time) ([]models.Expense, error) {
 	if err := s.requireMembership(ctx, groupID, requesterID); err != nil {
 		return nil, err
 	}
@@ -630,6 +630,9 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 	}
 
 	now := time.Now()
+	if at != nil {
+		now = now.In(at.Location())
+	}
 	expenses := make([]models.Expense, 0, len(payments))
 	for _, payment := range payments {
 		if payment.Amount <= 0 {
@@ -659,6 +662,10 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		currency, err := resolveCurrency(ctx, s.groupRepo, groupID, payment.Currency)
 		if err != nil {
 			return nil, err
+		}
+		// A debt from an old bill can have a fraction, and then it has to be possible to pay it.
+		if hasFraction(payment.Amount, currency) && !mustBeOwed && (payerNet == nil || !hasFraction(*payerNet, currency)) {
+			return nil, fractionError(currency)
 		}
 
 		id := uuid.New().String()

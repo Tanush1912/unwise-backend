@@ -159,6 +159,12 @@ func (s *expenseService) create(ctx context.Context, userID string, expense *mod
 		return nil, err
 	}
 	roundToCents(expense, splits)
+	// Putting back an old bill changes nothing about it.
+	if action == "added" {
+		if err := checkWholeUnits(expense, splits, nil); err != nil {
+			return nil, err
+		}
+	}
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		return s.insert(ctx, q, userID, expense, splits, action, before)
@@ -309,6 +315,9 @@ func (s *expenseService) Update(ctx context.Context, expenseID, userID string, e
 		return nil, err
 	}
 	roundToCents(expense, splits)
+	if err := checkWholeUnits(expense, splits, existingExpense); err != nil {
+		return nil, err
+	}
 
 	err = s.db.WithTx(ctx, func(q database.Querier) error {
 		txRepo := s.expenseRepo.WithTx(q)

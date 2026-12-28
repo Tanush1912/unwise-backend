@@ -129,7 +129,7 @@ func (h *ImportHandlers) ImportSplitwiseCSV(w http.ResponseWriter, r *http.Reque
 		zap.Int64("size", header.Size),
 		zap.Int("mappings", len(memberMapping)))
 
-	result, err := h.importService.ImportSplitwiseCSV(r.Context(), groupID, userID, file, memberMapping)
+	result, err := h.importService.ImportSplitwiseCSV(r.Context(), groupID, userID, file, memberMapping, r.FormValue("keep_repeated") == "true")
 	if err != nil {
 		handleError(w, err)
 		return

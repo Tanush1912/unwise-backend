@@ -25,7 +25,7 @@ import (
 
 type ImportService interface {
 	PreviewSplitwiseCSV(ctx context.Context, groupID, userID string, file io.Reader) (*SplitwisePreviewResult, error)
-	ImportSplitwiseCSV(ctx context.Context, groupID, userID string, file io.Reader, memberMapping map[string]*string) (*SplitwiseImportResult, error)
+	ImportSplitwiseCSV(ctx context.Context, groupID, userID string, file io.Reader, memberMapping map[string]*string, keepRepeated bool) (*SplitwiseImportResult, error)
 }
 
 type importService struct {
@@ -60,14 +60,25 @@ type SplitwisePreviewResult struct {
 	ExpenseCount      int                     `json:"expense_count"`
 	PaymentCount      int                     `json:"payment_count"`
 	Totals            []models.CurrencyAmount `json:"totals"`
+	// Repeated are the rows that the group seems to have already.
+	Repeated []RepeatedRow `json:"repeated"`
 }
 
 type SplitwiseImportResult struct {
-	Success             bool     `json:"success"`
-	ImportedExpenses    int      `json:"imported_expenses"`
-	ImportedPayments    int      `json:"imported_payments"`
+	Success          bool `json:"success"`
+	ImportedExpenses int  `json:"imported_expenses"`
+	ImportedPayments int  `json:"imported_payments"`
+	// Repeated is how many rows were left out because the group has them already.
+	Repeated            int      `json:"repeated"`
 	CreatedPlaceholders []string `json:"created_placeholders"`
 	Errors              []string `json:"errors,omitempty"`
+}
+
+type RepeatedRow struct {
+	Date        string  `json:"date"`
+	Description string  `json:"description"`
+	Amount      float64 `json:"amount"`
+	Currency    string  `json:"currency"`
 }
 
 type SplitwiseRow struct {
@@ -82,6 +93,36 @@ type SplitwiseRow struct {
 const (
 	fixedColumnCount = 5
 )
+
+func (r SplitwiseRow) isPayment() bool { return strings.EqualFold(r.Category, "payment") }
+
+func rowKey(date, description string, amount float64, currency string, isPayment bool) string {
+	return fmt.Sprintf("%s|%s|%.2f|%s|%t", date, strings.ToLower(strings.Join(strings.Fields(description), " ")), amount, currency, isPayment)
+}
+
+// findRepeated marks the rows that are in the group already. Each bill there stands for one row, so two
+// equal coffees in a file are both new the first time, and both repeated the second time. A bill that was
+// corrected since is still known by what it was when it was added.
+func findRepeated(rows []SplitwiseRow, known []repository.KnownBill) []bool {
+	bills := map[string][]int{}
+	for i, bill := range known {
+		now := rowKey(bill.Date, bill.Description, bill.Amount, bill.Currency, bill.IsPayment)
+		bills[now] = append(bills[now], i)
+		if first := rowKey(bill.FirstDate, bill.FirstDescription, bill.FirstAmount, bill.FirstCurrency, bill.IsPayment); first != now {
+			bills[first] = append(bills[first], i)
+		}
+	}
+	used, repeated := make([]bool, len(known)), make([]bool, len(rows))
+	for i, row := range rows {
+		for _, bill := range bills[rowKey(row.Date.Format(time.DateOnly), row.Description, row.Cost, row.Currency, row.isPayment())] {
+			if !used[bill] {
+				used[bill], repeated[i] = true, true
+				break
+			}
+		}
+	}
+	return repeated
+}
 
 func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID string, file io.Reader) (*SplitwisePreviewResult, error) {
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
@@ -113,6 +154,7 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 	expenseCount := 0
 	paymentCount := 0
 	totals := make(map[string]float64)
+	var rows []SplitwiseRow
 
 	for {
 		row, err := reader.Read()
@@ -131,6 +173,9 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 			continue
 		}
 
+		if parsed, err := s.parseSplitwiseRow(row, csvMembers, group.DefaultCurrency); err == nil {
+			rows = append(rows, *parsed)
+		}
 		category := strings.TrimSpace(row[2])
 		cost, _ := strconv.ParseFloat(strings.TrimSpace(row[3]), 64)
 
@@ -139,6 +184,17 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 		} else {
 			expenseCount++
 			totals[cmp.Or(normalizeCurrency(row[4]), group.DefaultCurrency)] += cost
+		}
+	}
+
+	known, err := s.expenseRepo.KnownBills(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting bills", err)
+	}
+	repeated := []RepeatedRow{}
+	for i, isRepeated := range findRepeated(rows, known) {
+		if isRepeated {
+			repeated = append(repeated, RepeatedRow{Date: rows[i].Date.Format(time.DateOnly), Description: rows[i].Description, Amount: rows[i].Cost, Currency: rows[i].Currency})
 		}
 	}
 
@@ -174,10 +230,11 @@ func (s *importService) PreviewSplitwiseCSV(ctx context.Context, groupID, userID
 		ExpenseCount:      expenseCount,
 		PaymentCount:      paymentCount,
 		Totals:            currencyTotals,
+		Repeated:          repeated,
 	}, nil
 }
 
-func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID string, file io.Reader, memberMapping map[string]*string) (*SplitwiseImportResult, error) {
+func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID string, file io.Reader, memberMapping map[string]*string, keepRepeated bool) (*SplitwiseImportResult, error) {
 	zap.L().Info("Starting Splitwise CSV import",
 		zap.String("group_id", groupID),
 		zap.String("user_id", userID),
@@ -256,12 +313,23 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 		if err := checkMapping(csvMembers, memberMapping, members); err != nil {
 			return err
 		}
+		// Under the lock, so that sending the same file twice at once adds it once.
+		repeated := make([]bool, len(rows))
+		if !keepRepeated {
+			known, err := txExpenseRepo.KnownBills(ctx, groupID)
+			if err != nil {
+				return fmt.Errorf("getting bills: %w", err)
+			}
+			repeated = findRepeated(rows, known)
+		}
+		// Nobody needs a guest whose bills are all left out.
+		isNeeded := func(name string) bool { return !slices.Contains(repeated, true) || hasNewRow(rows, repeated, name) }
 		resolvedMapping := make(map[string]string)
 
 		for csvMember, userIDPtr := range memberMapping {
 			if userIDPtr != nil && *userIDPtr != "" {
 				resolvedMapping[csvMember] = *userIDPtr
-			} else {
+			} else if isNeeded(csvMember) {
 				placeholder := &models.User{
 					ID:            uuid.New().String(),
 					Name:          csvMember,
@@ -282,7 +350,11 @@ func (s *importService) ImportSplitwiseCSV(ctx context.Context, groupID, userID 
 		}
 
 		for i, row := range rows {
-			if strings.ToLower(row.Category) == "payment" {
+			if repeated[i] {
+				result.Repeated++
+				continue
+			}
+			if row.isPayment() {
 				err := s.importPaymentRow(ctx, txExpenseRepo, groupID, userID, row, resolvedMapping)
 				if err != nil {
 					result.Errors = append(result.Errors, fmt.Sprintf("Row %d: %v", i+2, err))
@@ -384,6 +456,16 @@ func (s *importService) parseSplitwiseRow(record []string, memberNames []string,
 		Currency:    currency,
 		Balances:    balances,
 	}, nil
+}
+
+// hasNewRow reports whether someone is part of a row that will be added.
+func hasNewRow(rows []SplitwiseRow, repeated []bool, name string) bool {
+	for i, row := range rows {
+		if !repeated[i] && row.Balances[name] != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // checkMapping makes sure every name in the file ends up as its own person in the group.
