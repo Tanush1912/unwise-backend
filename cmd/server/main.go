@@ -69,6 +69,8 @@ func main() {
 
 	wrappedHandlers := handlers.NewWrappedHandlers(services.NewWrappedService(expenseRepo, groupRepo, rateService))
 
+	categoryHandlers := handlers.NewCategoryHandlers(services.NewCategoryService(repository.NewCategoryRepository(db), expenseRepo, groupRepo, rateService, gemini))
+
 	budgetHandlers := handlers.NewBudgetHandlers(services.NewBudgetService(expenseRepo, groupRepo, rateService))
 
 	linkService := services.NewLinkService(repository.NewLinkRepository(db), groupRepo, userRepo, expenseRepo, friendRepo, userService, db)
@@ -78,6 +80,8 @@ func main() {
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 
 	memoryHandlers := handlers.NewMemoryHandlers(services.NewMemoryService(repository.NewMemoryRepository(db), expenseRepo, groupRepo, storageService, cfg.SupabaseMemoriesBucket))
+
+	ticketHandlers := handlers.NewTicketHandlers(services.NewTicketService(repository.NewTicketRepository(db), groupRepo, storageService, cfg.SupabaseTicketsBucket))
 
 	recurringHandlers := handlers.NewRecurringHandlers(services.NewRecurringService(repository.NewRecurringRepository(db), expenseRepo, groupRepo, db), linkService.GroupByCode)
 
@@ -110,6 +114,8 @@ func main() {
 	r.Use(authmiddleware.ZapLogger(logger))
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(60 * time.Second))
+	// Cloud Run does not do this by itself, and a list of bills gets twelve times smaller.
+	r.Use(middleware.Compress(5, "application/json", "text/csv"))
 	r.Use(authmiddleware.SecurityHeaders)
 	r.Use(authmiddleware.MaxBodySize(cfg.MaxBodySize))
 	if cfg.Env == "production" {
@@ -165,6 +171,8 @@ func main() {
 		tabHandlers.RegisterRoutes(r)
 		budgetHandlers.RegisterRoutes(r.With(recurringHandlers.AddDue))
 		memoryHandlers.RegisterRoutes(r)
+		ticketHandlers.RegisterRoutes(r)
+		categoryHandlers.RegisterRoutes(r, recurringHandlers.AddDue)
 		recurringHandlers.RegisterRoutes(r)
 		r.Get("/currencies", currencyHandlers.GetCurrencies)
 	})

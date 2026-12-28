@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
-	"sort"
 	"strings"
+	"time"
 
 	"unwise-backend/database"
 	"unwise-backend/models"
@@ -19,11 +19,12 @@ type ExpenseRepository interface {
 	GetByGroupID(ctx context.Context, groupID string) ([]models.Expense, error)
 	GetTransactionsByGroupID(ctx context.Context, groupID string) ([]models.Transaction, error)
 	GetRecentTransactionsForUser(ctx context.Context, userID string, limit int) ([]models.Expense, error)
-	GetUserBalanceInGroup(ctx context.Context, groupID, userID string) (float64, error)
 	GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error)
 	Create(ctx context.Context, expense *models.Expense) error
 	IsIDTaken(ctx context.Context, id, groupID string) (bool, error)
 	IsOpenSuggestion(ctx context.Context, id string) (bool, error)
+	GetChosenCategory(ctx context.Context, id string) (string, error)
+	ChooseCategory(ctx context.Context, id, category string) error
 	CloseTab(ctx context.Context, id, groupID string) (version int, err error)
 	Update(ctx context.Context, expense *models.Expense) (bool, error)
 	GetExplanation(ctx context.Context, id, key string) (string, error)
@@ -42,12 +43,11 @@ type ExpenseRepository interface {
 	GetReceiptItemAssignments(ctx context.Context, receiptItemID string) ([]models.ReceiptItemAssignment, error)
 	CreateReceiptItemAssignment(ctx context.Context, assignment *models.ReceiptItemAssignment) error
 	DeleteReceiptItems(ctx context.Context, expenseID string) error
+	KeepClaims(ctx context.Context, expenseID string, version time.Time) error
 	GetSplitsByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpenseSplit, error)
 	GetPayersByExpenseIDs(ctx context.Context, expenseIDs []string) (map[string][]models.ExpensePayer, error)
 	GetGroupBalancesByUserID(ctx context.Context, userID string, groupIDs []string) (map[string][]models.CurrencyAmount, error)
 	GetGroupMemberBalances(ctx context.Context, groupID string) (map[string]map[string]float64, error)
-	GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error)
-	GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error)
 	AddHistory(ctx context.Context, event models.ExpenseEvent) error
 	GetHistory(ctx context.Context, expenseID string) ([]models.ExpenseEvent, error)
 	GetGroupHistory(ctx context.Context, groupID string, limit int) ([]models.ExpenseEvent, error)
@@ -201,6 +201,22 @@ func (r *expenseRepository) IsIDTaken(ctx context.Context, id, groupID string) (
 	return isTaken, nil
 }
 
+// GetChosenCategory returns "" when nobody chose one.
+func (r *expenseRepository) GetChosenCategory(ctx context.Context, id string) (category string, err error) {
+	if err = r.getQuerier().QueryRow(ctx, `SELECT COALESCE(MAX(spent_on), '') FROM expenses WHERE id = $1 AND spent_on_chosen_at IS NOT NULL`, id).Scan(&category); err != nil {
+		return "", fmt.Errorf("getting chosen category: %w", err)
+	}
+	return category, nil
+}
+
+// ChooseCategory leaves updated_at alone, so that it does not get in the way of someone editing the bill.
+func (r *expenseRepository) ChooseCategory(ctx context.Context, id, category string) error {
+	if _, err := r.getQuerier().Exec(ctx, `UPDATE expenses SET spent_on = $2, spent_on_chosen_at = NOW() WHERE id = $1`, id, category); err != nil {
+		return fmt.Errorf("choosing category: %w", err)
+	}
+	return nil
+}
+
 // IsOpenSuggestion reports whether someone is still being asked about this bill.
 func (r *expenseRepository) IsOpenSuggestion(ctx context.Context, id string) (isOpen bool, err error) {
 	if err = r.getQuerier().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM suggestions WHERE id = $1)`, id).Scan(&isOpen); err != nil {
@@ -249,7 +265,8 @@ func (r *expenseRepository) Update(ctx context.Context, expense *models.Expense)
 	query := `UPDATE expenses SET total_amount = $1, description = $2, 
 	          receipt_image_url = $3, type = $4, category = $5, 
 	          tax = $6, cgst = $7, sgst = $8, service_charge = $9, transaction_timestamp = $10, date_only = $11, time_only = $12, currency = $13,
-	          paid_by_user_id = $14, adjustments = $17, updated_at = NOW()
+	          paid_by_user_id = $14, adjustments = $17, updated_at = NOW(),
+	          spent_on = CASE WHEN spent_on_chosen_at IS NOT NULL OR description = $2 THEN spent_on END
 	          WHERE id = $15 AND updated_at = $16`
 
 	tag, err := r.getQuerier().Exec(ctx, query,
@@ -687,22 +704,6 @@ func (r *expenseRepository) Search(ctx context.Context, userID, text string, lim
 	return results, nil
 }
 
-func (r *expenseRepository) GetUserBalanceInGroup(ctx context.Context, groupID, userID string) (float64, error) {
-	query := `SELECT 
-	          COALESCE(SUM(p.amount_paid), 0) - COALESCE(SUM(s.amount), 0) as balance
-	          FROM expenses e
-	          LEFT JOIN expense_payers p ON e.id = p.expense_id AND p.user_id = $2
-	          LEFT JOIN expense_splits s ON e.id = s.expense_id AND s.user_id = $2
-	          WHERE e.group_id = $1`
-
-	var balance float64
-	err := r.getQuerier().QueryRow(ctx, query, groupID, userID).Scan(&balance)
-	if err != nil {
-		return 0, fmt.Errorf("getting user balance in group: %w", err)
-	}
-	return balance, nil
-}
-
 func (r *expenseRepository) GetUserTotalBalance(ctx context.Context, userID string) ([]models.CurrencyAmount, []models.CurrencyAmount, []models.CurrencyAmount, error) {
 	query := `
 		WITH group_currency_nets AS (
@@ -754,6 +755,19 @@ func (r *expenseRepository) GetUserTotalBalance(ctx context.Context, userID stri
 	}
 
 	return totalBalances, oweBalances, owedBalances, nil
+}
+
+// KeepClaims moves what guests said they had to the new version of a bill that still has the same lines. Whoever has
+// exactly that on the bill now is done.
+func (r *expenseRepository) KeepClaims(ctx context.Context, expenseID string, version time.Time) error {
+	if _, err := r.getQuerier().Exec(ctx, `
+		UPDATE item_claims c SET version = e.updated_at FROM expenses e
+		WHERE e.id = $1 AND c.expense_id = e.id AND c.version = $2 AND c.items <> ARRAY(
+			SELECT i.position::INTEGER FROM receipt_items i JOIN receipt_item_assignments a ON a.receipt_item_id = i.id
+			WHERE i.expense_id = e.id AND a.user_id = c.user_id AND i.price > 0 ORDER BY i.position)`, expenseID, version); err != nil {
+		return fmt.Errorf("keeping claims: %w", err)
+	}
+	return nil
 }
 
 func (r *expenseRepository) DeleteReceiptItems(ctx context.Context, expenseID string) error {
@@ -915,242 +929,6 @@ func (r *expenseRepository) GetGroupMemberBalances(ctx context.Context, groupID 
 			result[userID] = make(map[string]float64)
 		}
 		result[userID][currency] = balance
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading rows: %w", err)
-	}
-	return result, nil
-}
-func (r *expenseRepository) GetPairwiseBalances(ctx context.Context, userID, friendID string, groupIDs []string) (map[string]float64, error) {
-	if len(groupIDs) == 0 {
-		return make(map[string]float64), nil
-	}
-
-	query := `
-		WITH group_balances AS (
-			SELECT 
-				e.group_id,
-				u.user_id,
-				COALESCE(SUM(p.amount_paid), 0) - COALESCE(SUM(s.amount), 0) as net_balance
-			FROM expenses e
-			CROSS JOIN (SELECT $1::text as user_id UNION SELECT $2::text as user_id) u
-			LEFT JOIN expense_payers p ON e.id = p.expense_id AND p.user_id = u.user_id
-			LEFT JOIN expense_splits s ON e.id = s.expense_id AND s.user_id = u.user_id
-			WHERE e.group_id = ANY($3)
-			GROUP BY e.group_id, u.user_id
-		)
-		SELECT 
-			b1.group_id,
-			b1.net_balance,
-			b2.net_balance
-		FROM group_balances b1
-		JOIN group_balances b2 ON b1.group_id = b2.group_id
-		WHERE b1.user_id = $1 AND b2.user_id = $2
-	`
-
-	rows, err := r.getQuerier().Query(ctx, query, userID, friendID, groupIDs)
-	if err != nil {
-		return nil, fmt.Errorf("getting pairwise balances: %w", err)
-	}
-	defer rows.Close()
-
-	result := make(map[string]float64)
-	for rows.Next() {
-		var groupID string
-		var userNet, friendNet float64
-		if err := rows.Scan(&groupID, &userNet, &friendNet); err != nil {
-			return nil, fmt.Errorf("scanning pairwise balance: %w", err)
-		}
-
-		if userNet >= 0.005 && friendNet <= -0.005 {
-			result[groupID] = math.Min(userNet, math.Abs(friendNet))
-		} else if userNet <= -0.005 && friendNet >= 0.005 {
-			result[groupID] = -math.Min(math.Abs(userNet), friendNet)
-		} else {
-			result[groupID] = 0
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading rows: %w", err)
-	}
-	return result, nil
-}
-
-func (r *expenseRepository) GetPairwiseBalancesAllFriends(ctx context.Context, userID string) (map[string]map[string]float64, error) {
-	groupQuery := `SELECT group_id FROM group_members WHERE user_id = $1`
-	groupRows, err := r.getQuerier().Query(ctx, groupQuery, userID)
-	if err != nil {
-		return nil, fmt.Errorf("getting user groups: %w", err)
-	}
-	defer groupRows.Close()
-
-	var groupIDs []string
-	for groupRows.Next() {
-		var gid string
-		if err := groupRows.Scan(&gid); err != nil {
-			return nil, fmt.Errorf("scanning group id: %w", err)
-		}
-		groupIDs = append(groupIDs, gid)
-	}
-	if err := groupRows.Err(); err != nil {
-		return nil, fmt.Errorf("reading rows: %w", err)
-	}
-
-	if len(groupIDs) == 0 {
-		return make(map[string]map[string]float64), nil
-	}
-
-	friendQuery := `SELECT friend_id FROM friends WHERE user_id = $1`
-	friendRows, err := r.getQuerier().Query(ctx, friendQuery, userID)
-	if err != nil {
-		return nil, fmt.Errorf("getting friends: %w", err)
-	}
-	defer friendRows.Close()
-
-	friendSet := make(map[string]bool)
-	for friendRows.Next() {
-		var fid string
-		if err := friendRows.Scan(&fid); err != nil {
-			return nil, fmt.Errorf("scanning friend id: %w", err)
-		}
-		friendSet[fid] = true
-	}
-	if err := friendRows.Err(); err != nil {
-		return nil, fmt.Errorf("reading rows: %w", err)
-	}
-
-	allGroupBalances, err := r.GetGroupMemberBalancesBatch(ctx, groupIDs)
-	if err != nil {
-		return nil, fmt.Errorf("batch getting group member balances: %w", err)
-	}
-
-	result := make(map[string]map[string]float64)
-
-	for _, groupID := range groupIDs {
-		memberBalances := allGroupBalances[groupID]
-		if memberBalances == nil {
-			continue
-		}
-
-		type personBalance struct {
-			userID  string
-			balance float64
-		}
-
-		var creditors []personBalance
-		var debtors []personBalance
-
-		for uid, balance := range memberBalances {
-			if balance >= 0.005 {
-				creditors = append(creditors, personBalance{uid, balance})
-			} else if balance <= -0.005 {
-				debtors = append(debtors, personBalance{uid, math.Abs(balance)})
-			}
-		}
-
-		sort.Slice(creditors, func(i, j int) bool {
-			return creditors[i].userID < creditors[j].userID
-		})
-		sort.Slice(debtors, func(i, j int) bool {
-			return debtors[i].userID < debtors[j].userID
-		})
-
-		pairwiseDebts := make(map[string]map[string]float64)
-
-		for len(creditors) > 0 && len(debtors) > 0 {
-			c := creditors[0]
-			d := debtors[0]
-
-			amount := math.Min(c.balance, d.balance)
-
-			if _, exists := pairwiseDebts[d.userID]; !exists {
-				pairwiseDebts[d.userID] = make(map[string]float64)
-			}
-			pairwiseDebts[d.userID][c.userID] = amount
-
-			creditors[0].balance -= amount
-			debtors[0].balance -= amount
-
-			if creditors[0].balance < 0.005 {
-				creditors = creditors[1:]
-			}
-			if debtors[0].balance < 0.005 {
-				debtors = debtors[1:]
-			}
-		}
-
-		for friendID := range friendSet {
-			var balanceWithFriend float64
-
-			if debts, ok := pairwiseDebts[friendID]; ok {
-				if amount, ok := debts[userID]; ok {
-					balanceWithFriend += amount
-				}
-			}
-
-			if debts, ok := pairwiseDebts[userID]; ok {
-				if amount, ok := debts[friendID]; ok {
-					balanceWithFriend -= amount
-				}
-			}
-
-			if math.Abs(balanceWithFriend) >= 0.005 {
-				if _, exists := result[friendID]; !exists {
-					result[friendID] = make(map[string]float64)
-				}
-				result[friendID][groupID] = balanceWithFriend
-			}
-		}
-	}
-
-	return result, nil
-}
-
-func (r *expenseRepository) GetGroupMemberBalancesBatch(ctx context.Context, groupIDs []string) (map[string]map[string]float64, error) {
-	if len(groupIDs) == 0 {
-		return make(map[string]map[string]float64), nil
-	}
-
-	query := `
-		WITH member_payments AS (
-			SELECT e.group_id, p.user_id, COALESCE(SUM(p.amount_paid), 0) as paid
-			FROM expense_payers p
-			JOIN expenses e ON e.id = p.expense_id
-			WHERE e.group_id = ANY($1)
-			GROUP BY e.group_id, p.user_id
-		),
-		member_splits AS (
-			SELECT e.group_id, s.user_id, COALESCE(SUM(s.amount), 0) as owed
-			FROM expense_splits s
-			JOIN expenses e ON e.id = s.expense_id
-			WHERE e.group_id = ANY($1)
-			GROUP BY e.group_id, s.user_id
-		)
-		SELECT 
-			COALESCE(mp.group_id, ms.group_id) as group_id,
-			COALESCE(mp.user_id, ms.user_id) as user_id,
-			COALESCE(mp.paid, 0) - COALESCE(ms.owed, 0) as balance
-		FROM member_payments mp
-		FULL OUTER JOIN member_splits ms ON mp.group_id = ms.group_id AND mp.user_id = ms.user_id
-	`
-
-	rows, err := r.getQuerier().Query(ctx, query, groupIDs)
-	if err != nil {
-		return nil, fmt.Errorf("batch getting group member balances: %w", err)
-	}
-	defer rows.Close()
-
-	result := make(map[string]map[string]float64)
-	for rows.Next() {
-		var groupID, userID string
-		var balance float64
-		if err := rows.Scan(&groupID, &userID, &balance); err != nil {
-			return nil, fmt.Errorf("scanning member balance: %w", err)
-		}
-		if _, exists := result[groupID]; !exists {
-			result[groupID] = make(map[string]float64)
-		}
-		result[groupID][userID] = balance
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading rows: %w", err)

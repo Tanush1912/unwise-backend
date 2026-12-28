@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"unwise-backend/database"
@@ -25,6 +26,7 @@ type GroupService interface {
 	UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error)
 	UpdateDefaultCurrency(ctx context.Context, groupID, userID, currency string) (*models.Group, error)
 	SetDefaultSplit(ctx context.Context, groupID, userID string, split *models.DefaultSplit) error
+	SetCouple(ctx context.Context, groupID, userID, a, b string, isTogether bool) error
 	Delete(ctx context.Context, groupID, userID string) error
 	AddMember(ctx context.Context, groupID, userID, newMemberEmail string) error
 	AddPlaceholderMember(ctx context.Context, groupID, userID, name string) error
@@ -78,6 +80,9 @@ func (s *groupService) GetByID(ctx context.Context, groupID, userID string) (*mo
 	for i := range group.Members {
 		group.Members[i].Balance = balances[group.Members[i].ID][group.DefaultCurrency]
 	}
+	if group.Couples, err = loadCouples(ctx, s.groupRepo, groupID); err != nil {
+		return nil, err
+	}
 
 	return group, nil
 }
@@ -102,7 +107,7 @@ func (s *groupService) GetDetailedByUserID(ctx context.Context, userID string) (
 	return groups, nil
 }
 
-func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error) {
+func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, members []string) (*models.Group, error) {
 	if groupType == "" {
 		groupType = models.GroupTypeOther
 	}
@@ -132,13 +137,10 @@ func (s *groupService) Create(ctx context.Context, userID string, name string, g
 		}
 
 		txUserRepo := s.userRepo.WithTx(q)
-		for _, email := range memberEmails {
-			user, err := txUserRepo.GetByEmail(ctx, email)
+		for _, member := range members {
+			user, err := findPerson(ctx, txUserRepo, userID, member)
 			if err != nil {
-				if apperrors.IsNotFoundError(err) {
-					return apperrors.UserNotFoundByEmail(email)
-				}
-				return apperrors.DatabaseError("finding user by email", err)
+				return err
 			}
 			if user.ID != userID {
 				if err := txRepo.AddMember(ctx, group.ID, user.ID); err != nil {
@@ -257,12 +259,20 @@ func (s *groupService) Delete(ctx context.Context, groupID, userID string) error
 		if err := groupRepo.Lock(ctx, groupID); err != nil {
 			return apperrors.DatabaseError("locking group", err)
 		}
-		balances, err := s.calculateBalances(ctx, s.expenseRepo.WithTx(q), groupID)
+		balances, err := s.expenseRepo.WithTx(q).GetGroupMemberBalances(ctx, groupID)
 		if err != nil {
 			return apperrors.DatabaseError("calculating balances", err)
 		}
-		if len(balances) > 0 {
+		couples, err := loadCouples(ctx, groupRepo, groupID)
+		if err != nil {
+			return err
+		}
+		if len(settlementsFor(couples.combine(balances, userID))) > 0 {
 			return apperrors.CannotDeleteGroupWithDebts()
+		}
+		// Each balance by itself: an old bill that does not add up leaves money that nobody owes.
+		if hasBalance(balances) {
+			return apperrors.InvalidRequest("Two people in this group still owe each other money. If they are a couple, separate them in the group settings first.")
 		}
 		if err := groupRepo.Delete(ctx, groupID); err != nil {
 			return apperrors.DatabaseError("deleting group", err)
@@ -271,23 +281,43 @@ func (s *groupService) Delete(ctx context.Context, groupID, userID string) error
 	})
 }
 
-func (s *groupService) AddMember(ctx context.Context, groupID, userID, newMemberEmail string) error {
+func hasBalance(balances map[string]map[string]float64) bool {
+	for _, currencies := range balances {
+		for _, amount := range currencies {
+			if math.Abs(amount) >= 0.005 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// findPerson takes an email address, or the ID of someone this person knows already: a friend, or
+// someone in one of their groups. Anyone else's ID is as good as unknown.
+func findPerson(ctx context.Context, users repository.UserRepository, userID, who string) (*models.User, error) {
+	who = strings.TrimSpace(who)
+	find := users.GetByEmail
+	if !strings.Contains(who, "@") {
+		find = func(ctx context.Context, id string) (*models.User, error) { return users.GetKnown(ctx, userID, id) }
+	}
+	user, err := find(ctx, who)
+	if apperrors.IsNotFoundError(err) {
+		return nil, apperrors.UserNotFoundByEmail(who)
+	} else if err != nil {
+		return nil, apperrors.DatabaseError("finding user", err)
+	}
+	return user, nil
+}
+
+func (s *groupService) AddMember(ctx context.Context, groupID, userID, member string) error {
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
 		return err
 	}
 
-	zap.L().Info("Adding member to group", zap.String("group_id", groupID), zap.String("requested_by", userID), zap.String("email", newMemberEmail))
-
-	user, err := s.userRepo.GetByEmail(ctx, newMemberEmail)
+	user, err := findPerson(ctx, s.userRepo, userID, member)
 	if err != nil {
-		zap.L().Error("User lookup failed for email", zap.String("email", newMemberEmail), zap.Error(err))
-		if apperrors.IsNotFoundError(err) {
-			return apperrors.UserNotFoundByEmail(newMemberEmail)
-		}
-		return apperrors.DatabaseError("finding user by email", err)
+		return err
 	}
-
-	zap.L().Info("Found user for group invitation", zap.String("email", user.Email), zap.String("user_id", user.ID), zap.String("group_id", groupID))
 
 	if err := s.groupRepo.AddMember(ctx, groupID, user.ID); err != nil {
 		zap.L().Error("Failed to add member to group", zap.String("user_id", user.ID), zap.String("group_id", groupID), zap.Error(err))
@@ -345,9 +375,17 @@ func (s *groupService) RemoveMember(ctx context.Context, groupID, userID, member
 			return apperrors.DatabaseError("calculating balances", err)
 		}
 		for _, b := range balances {
-			if b.UserID == memberToRemoveID && math.Abs(b.OwedAmount) > BalanceThreshold {
-				return apperrors.CannotRemoveMemberWithBalance()
+			if b.UserID != memberToRemoveID || math.Abs(b.OwedAmount) <= BalanceThreshold {
+				continue
 			}
+			couples, err := loadCouples(ctx, groupRepo, groupID)
+			if err != nil {
+				return err
+			}
+			if couples.partnerOf(memberToRemoveID) != "" {
+				return apperrors.InvalidRequest("They settle together with someone. Separate them in the group's settings first, and settle what is left between the two.")
+			}
+			return apperrors.CannotRemoveMemberWithBalance()
 		}
 		if err := groupRepo.RemoveMember(ctx, groupID, memberToRemoveID, userID != memberToRemoveID); err != nil {
 			return apperrors.DatabaseError("removing member", err)
@@ -439,7 +477,6 @@ func (s *groupService) GetTransactions(ctx context.Context, groupID, userID stri
 			splitUser, err := s.getUserWithCache(ctx, enriched.Splits[i].UserID, userCache)
 			if err == nil {
 				enriched.Splits[i].UserName = splitUser.Name
-				enriched.Splits[i].UserEmail = splitUser.Email
 			}
 		}
 
@@ -481,6 +518,10 @@ func (s *groupService) GetBalancesEdgeList(ctx context.Context, groupID, userID,
 		return nil, apperrors.InternalError(fmt.Errorf("calculating settlements: %w", err))
 	}
 
+	couples, err := loadCouples(ctx, s.groupRepo, groupID)
+	if err != nil {
+		return nil, err
+	}
 	debts := make([]models.DebtEdge, 0)
 	userCache := make(map[string]*models.User)
 
@@ -495,15 +536,26 @@ func (s *groupService) GetBalancesEdgeList(ctx context.Context, groupID, userID,
 			return nil, apperrors.DatabaseError("getting to user", err)
 		}
 
+		names := map[string]string{fromUser.ID: fromUser.Name, toUser.ID: toUser.Name}
+		for id, name := range names {
+			if partnerID := couples.partnerOf(id); partnerID != "" {
+				partner, err := s.getUserWithCache(ctx, partnerID, userCache)
+				if err != nil {
+					return nil, apperrors.DatabaseError("getting partner", err)
+				}
+				names[id] = coupleName(name, partner.Name)
+			}
+		}
+
 		debts = append(debts, models.DebtEdge{
 			FromUser: models.UserInfo{
 				ID:        fromUser.ID,
-				Name:      fromUser.Name,
+				Name:      names[fromUser.ID],
 				AvatarURL: fromUser.AvatarURL,
 			},
 			ToUser: models.UserInfo{
 				ID:        toUser.ID,
-				Name:      toUser.Name,
+				Name:      names[toUser.ID],
 				AvatarURL: toUser.AvatarURL,
 			},
 			Amount:   settlement.Amount,
@@ -578,6 +630,11 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		if payment.FromUserID == payment.ToUserID {
 			return nil, apperrors.CannotSettleToSelf()
 		}
+		// The database would store half a cent as a whole one, after the check against the debt.
+		cents := math.Round(payment.Amount * RoundingFactor)
+		if cents < 1 || math.Abs(payment.Amount*RoundingFactor-cents) > 1e-4 {
+			return nil, apperrors.InvalidRequest("Amounts can have two decimals.")
+		}
 		currency, err := resolveCurrency(ctx, s.groupRepo, groupID, payment.Currency)
 		if err != nil {
 			return nil, err
@@ -623,10 +680,16 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 			if err != nil {
 				return apperrors.DatabaseError("getting group member balances", err)
 			}
-			debts := settlementsFor(balances)
+			couples, err := loadCouples(ctx, groupRepo, groupID)
+			if err != nil {
+				return err
+			}
+			debts := settlementsFor(couples.combine(balances, requesterID))
+			// Either of a couple can pay, or be paid, for both.
+			isSame := func(a, b string) bool { return couples.standIn(a, requesterID) == couples.standIn(b, requesterID) }
 			for _, e := range expenses {
 				i := slices.IndexFunc(debts, func(d models.Settlement) bool {
-					return d.FromUserID == *e.PaidByUserID && d.ToUserID == e.Splits[0].UserID && d.Currency == e.Currency && e.TotalAmount < d.Amount+BalanceThreshold
+					return isSame(d.FromUserID, *e.PaidByUserID) && isSame(d.ToUserID, e.Splits[0].UserID) && d.Currency == e.Currency && e.TotalAmount < d.Amount+BalanceThreshold
 				})
 				if i < 0 {
 					return apperrors.DebtsChanged()

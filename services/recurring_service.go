@@ -99,6 +99,9 @@ func (s *RecurringService) AddDue(ctx context.Context, groupID, userID string) {
 				// Someone on this bill has left, so nobody knows who should pay now.
 				err = s.recurringRepo.SetProblem(ctx, bill.ID, "Someone on this bill has left the group.")
 			}
+			if apperrors.IsCheckViolation(err) {
+				err = s.recurringRepo.SetProblem(ctx, bill.ID, "The shares on this bill do not add up.")
+			}
 			if err != nil {
 				zap.L().Error("Could not add a recurring bill", zap.String("id", bill.ID), zap.Error(err))
 			}
@@ -176,6 +179,9 @@ func (s *RecurringService) Repeat(ctx context.Context, expenseID, userID, every,
 	if err != nil || timeZone == "" {
 		return apperrors.InvalidRequest("Unknown time zone.")
 	}
+	if err := s.expenses.validateExpenseAmounts(expense, expense.Splits); err != nil {
+		return err
+	}
 	start, err := time.Parse(time.DateOnly, expense.Date)
 	if err != nil {
 		return apperrors.InternalError(err)
@@ -238,6 +244,9 @@ func (s *RecurringService) Change(ctx context.Context, id, userID, expenseID str
 	}
 	if expense.GroupID != bill.GroupID {
 		return apperrors.InvalidRequest("This bill is in another group.")
+	}
+	if err := s.expenses.validateExpenseAmounts(expense, expense.Splits); err != nil {
+		return err
 	}
 	next := bill.NextOn
 	if bill.Problem != "" {

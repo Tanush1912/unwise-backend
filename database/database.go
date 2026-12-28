@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,9 +23,26 @@ type DB struct {
 	Pool *pgxpool.Pool
 }
 
+// escapeLogin lets a password have an @ in it. The driver takes the first one for the end of the login.
+func escapeLogin(databaseURL string) string {
+	scheme, rest, _ := strings.Cut(databaseURL, "://")
+	end := strings.LastIndex(rest, "@")
+	if end < 0 {
+		return databaseURL
+	}
+	return scheme + "://" + strings.ReplaceAll(rest[:end], "@", "%40") + rest[end:]
+}
+
 func New(databaseURL string) (*DB, error) {
 	zap.L().Info("Initializing database connection pool")
-	pool, err := pgxpool.New(context.Background(), databaseURL)
+	config, err := pgxpool.ParseConfig(escapeLogin(databaseURL))
+	if err != nil {
+		return nil, fmt.Errorf("reading database address: %w", err)
+	}
+	// Opening the app asks several things at once, and a new connection takes longer than the answer. Two servers
+	// can run at the same time, and the database takes 60 connections.
+	config.MaxConns, config.MinIdleConns = 10, 4
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		zap.L().Error("Failed to create connection pool", zap.Error(err))
 		return nil, fmt.Errorf("creating connection pool: %w", err)

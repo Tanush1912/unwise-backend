@@ -11,6 +11,7 @@ import (
 )
 
 type AddFriendRequest struct {
+	// Email can also be the ID of someone they know already.
 	Email string `json:"email"`
 }
 
@@ -48,7 +49,7 @@ func (h *Handlers) AddFriend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.friendService.AddFriendByEmail(r.Context(), userID, req.Email); err != nil {
+	if err := h.friendService.AddFriend(r.Context(), userID, req.Email); err != nil {
 		handleError(w, err)
 		return
 	}

@@ -13,6 +13,8 @@ import (
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
 	"unwise-backend/repository"
+
+	"go.uber.org/zap"
 )
 
 const maxGroupHistory = 200
@@ -150,7 +152,15 @@ func (s *expenseService) Restore(ctx context.Context, expenseID, userID string) 
 	// Everyone who was on it can be on it again, even if they have left since.
 	before := *expense
 	before.Splits = splits
-	return s.create(ctx, userID, expense, splits, "restored", &before)
+	restored, err := s.create(ctx, userID, expense, splits, "restored", &before)
+	if err != nil || v.ChosenCategory == "" {
+		return restored, err
+	}
+	// The bill is back either way, and a category can be chosen again.
+	if err := s.expenseRepo.ChooseCategory(ctx, expenseID, v.ChosenCategory); err != nil {
+		zap.L().Error("Could not restore a category", zap.String("expense_id", expenseID), zap.Error(err))
+	}
+	return restored, nil
 }
 
 // SetAside records a version of a bill that did not become the bill.
@@ -225,8 +235,12 @@ func (s *expenseService) deleteAndRecord(ctx context.Context, q database.Querier
 	} else if err != nil {
 		return apperrors.DatabaseError("getting expense", err)
 	}
+	before := versionOf(current, current.Splits)
+	if before.ChosenCategory, err = txRepo.GetChosenCategory(ctx, expense.ID); err != nil {
+		return apperrors.DatabaseError("getting category", err)
+	}
 	if err := txRepo.Delete(ctx, expense.ID); err != nil {
 		return apperrors.DatabaseError("deleting expense", err)
 	}
-	return recordChange(ctx, txRepo, "deleted", userID, current, versionOf(current, current.Splits), nil)
+	return recordChange(ctx, txRepo, "deleted", userID, current, before, nil)
 }

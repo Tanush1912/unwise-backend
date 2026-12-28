@@ -3,13 +3,16 @@ package services
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
 	"unwise-backend/repository"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 )
 
 type DashboardService interface {
@@ -34,39 +37,59 @@ func NewDashboardService(userRepo repository.UserRepository, groupRepo repositor
 
 func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name string) (*models.DashboardResponse, error) {
 	zap.L().Debug("Fetching dashboard data", zap.String("user_id", userID))
-	user, err := s.userService.EnsureUser(ctx, userID, email, name)
-	if err != nil {
-		zap.L().Error("Failed to ensure user exists for dashboard", zap.String("user_id", userID), zap.Error(err))
-		return nil, apperrors.InternalError(fmt.Errorf("ensuring user exists: %w", err))
+	// Asked at the same time, because this is the first thing that everyone waits for.
+	var (
+		user           *models.User
+		groups         = []models.DashboardGroup{}
+		groupBalances  map[string][]models.CurrencyAmount
+		recentExpenses []models.Expense
+		allPayers      map[string][]models.ExpensePayer
+		allSplits      map[string][]models.ExpenseSplit
+	)
+	work, ctx := errgroup.WithContext(ctx)
+	work.Go(func() (err error) {
+		if user, err = s.userService.EnsureUser(ctx, userID, email, name); err != nil {
+			return apperrors.InternalError(fmt.Errorf("ensuring user exists: %w", err))
+		}
+		return nil
+	})
+	work.Go(func() error {
+		found, err := s.groupRepo.GetGroupsWithLastActivity(ctx, userID)
+		if err != nil {
+			return apperrors.DatabaseError("getting groups with last activity", err)
+		}
+		groups = append(groups, found...)
+		groupIDs := make([]string, len(groups))
+		for i, g := range groups {
+			groupIDs[i] = g.ID
+		}
+		if groupBalances, err = s.expenseRepo.GetGroupBalancesByUserID(ctx, userID, groupIDs); err != nil {
+			return apperrors.DatabaseError("getting group balances", err)
+		}
+		return s.addPartners(ctx, userID, groupIDs, groupBalances)
+	})
+	work.Go(func() (err error) {
+		if recentExpenses, err = s.expenseRepo.GetRecentTransactionsForUser(ctx, userID, RecentTransactionsLimit); err != nil {
+			return apperrors.DatabaseError("getting recent transactions", err)
+		}
+		ids := make([]string, len(recentExpenses))
+		for i, e := range recentExpenses {
+			ids[i] = e.ID
+		}
+		if allPayers, err = s.expenseRepo.GetPayersByExpenseIDs(ctx, ids); err != nil {
+			return apperrors.DatabaseError("getting payers", err)
+		}
+		if allSplits, err = s.expenseRepo.GetSplitsByExpenseIDs(ctx, ids); err != nil {
+			return apperrors.DatabaseError("getting splits", err)
+		}
+		return nil
+	})
+	if err := work.Wait(); err != nil {
+		zap.L().Error("Failed to load the dashboard", zap.String("user_id", userID), zap.Error(err))
+		return nil, err
 	}
 
-	totalBalances, oweBalances, owedBalances, err := s.expenseRepo.GetUserTotalBalance(ctx, userID)
-	if err != nil {
-		zap.L().Error("Failed to get user total balance", zap.String("user_id", userID), zap.Error(err))
-		return nil, apperrors.DatabaseError("getting user total balance", err)
-	}
-
-	groups, err := s.groupRepo.GetGroupsWithLastActivity(ctx, userID)
-	if err != nil {
-		zap.L().Error("Failed to get groups with last activity", zap.String("user_id", userID), zap.Error(err))
-		return nil, apperrors.DatabaseError("getting groups with last activity", err)
-	}
-
-	groupIDs := make([]string, len(groups))
-	for i, g := range groups {
-		groupIDs[i] = g.ID
-	}
-
-	groupBalances, err := s.expenseRepo.GetGroupBalancesByUserID(ctx, userID, groupIDs)
-	if err != nil {
-		zap.L().Error("Failed to get group balances", zap.String("user_id", userID), zap.Error(err))
-		return nil, apperrors.DatabaseError("getting group balances", err)
-	}
-
-	if groups == nil {
-		groups = []models.DashboardGroup{}
-	}
-
+	totalBalances, oweBalances, owedBalances := totalsOf(groupBalances)
 	for i := range groups {
 		groups[i].Balances = groupBalances[groups[i].ID]
 		groups[i].IsSettled = groups[i].IsSettled && len(groups[i].Balances) == 0
@@ -75,29 +98,6 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 				groups[i].MyBalanceInGroup = b.Amount
 			}
 		}
-	}
-
-	recentExpenses, err := s.expenseRepo.GetRecentTransactionsForUser(ctx, userID, RecentTransactionsLimit)
-	if err != nil {
-		zap.L().Error("Failed to get recent transactions", zap.String("user_id", userID), zap.Error(err))
-		return nil, apperrors.DatabaseError("getting recent transactions", err)
-	}
-
-	expenseIDs := make([]string, len(recentExpenses))
-	for i, e := range recentExpenses {
-		expenseIDs[i] = e.ID
-	}
-
-	allPayers, err := s.expenseRepo.GetPayersByExpenseIDs(ctx, expenseIDs)
-	if err != nil {
-		zap.L().Error("Failed to batch get payers for recent activities", zap.String("user_id", userID), zap.Error(err))
-		return nil, apperrors.DatabaseError("batch getting payers", err)
-	}
-
-	allSplits, err := s.expenseRepo.GetSplitsByExpenseIDs(ctx, expenseIDs)
-	if err != nil {
-		zap.L().Error("Failed to batch get splits for recent activities", zap.String("user_id", userID), zap.Error(err))
-		return nil, apperrors.DatabaseError("batch getting splits", err)
 	}
 
 	recentActivity := make([]models.DashboardActivity, 0, len(recentExpenses))
@@ -201,4 +201,54 @@ func (s *dashboardService) generateActionTextOptimized(expense models.Expense, u
 	default:
 		return expense.Description
 	}
+}
+
+// addPartners shows what a couple owes together in the groups where the user settles with someone.
+func (s *dashboardService) addPartners(ctx context.Context, userID string, groupIDs []string, balances map[string][]models.CurrencyAmount) error {
+	pairs, err := s.groupRepo.GetCouples(ctx, groupIDs)
+	if err != nil {
+		return apperrors.DatabaseError("getting couples", err)
+	}
+	for groupID, pair := range pairs {
+		if couples(pair).partnerOf(userID) == "" {
+			continue
+		}
+		members, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
+		if err != nil {
+			return apperrors.DatabaseError("getting group member balances", err)
+		}
+		balances[groupID] = nil
+		together := couples(pair).combine(members, userID)[userID]
+		for _, currency := range slices.Sorted(maps.Keys(together)) {
+			if math.Abs(together[currency]) >= BalanceThreshold {
+				balances[groupID] = append(balances[groupID], models.CurrencyAmount{Currency: currency, Amount: together[currency]})
+			}
+		}
+	}
+	return nil
+}
+
+// totalsOf adds up the groups per currency: everything, what is owed, and what others owe.
+func totalsOf(groups map[string][]models.CurrencyAmount) (total, owe, owed []models.CurrencyAmount) {
+	sums := map[string][3]float64{}
+	for _, balances := range groups {
+		for _, b := range balances {
+			sum := sums[b.Currency]
+			sum[0] += b.Amount
+			if b.Amount < 0 {
+				sum[1] -= b.Amount
+			} else {
+				sum[2] += b.Amount
+			}
+			sums[b.Currency] = sum
+		}
+	}
+	for _, currency := range slices.Sorted(maps.Keys(sums)) {
+		for i, list := range []*[]models.CurrencyAmount{&total, &owe, &owed} {
+			if math.Abs(sums[currency][i]) >= BalanceThreshold {
+				*list = append(*list, models.CurrencyAmount{Currency: currency, Amount: sums[currency][i]})
+			}
+		}
+	}
+	return total, owe, owed
 }

@@ -87,6 +87,7 @@ func (h *Handlers) RegisterRoutes(r chi.Router, addDue func(http.Handler) http.H
 		r.Delete("/{groupID}", h.DeleteGroup)
 		r.Put("/{groupID}/currency", h.UpdateDefaultCurrency)
 		r.Put("/{groupID}/default-split", h.SetDefaultSplit)
+		r.Put("/{groupID}/couples", h.SetCouple)
 		r.Post("/{groupID}/members", h.AddMember)
 		r.Post("/{groupID}/placeholders", h.AddPlaceholderMember)
 		r.Delete("/{groupID}/members/{userID}", h.RemoveMember)

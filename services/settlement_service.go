@@ -69,7 +69,11 @@ func (s *settlementService) CalculateSettlements(ctx context.Context, groupID, u
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting group member balances", err)
 	}
-	return settlementsFor(balancesByCurrency), nil
+	couples, err := loadCouples(ctx, s.groupRepo, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return settlementsFor(couples.combine(balancesByCurrency, userID)), nil
 }
 
 // settlementsFor turns balances (user, then currency) into who pays whom.

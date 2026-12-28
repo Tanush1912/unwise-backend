@@ -6,9 +6,10 @@ import (
 
 type User struct {
 	// workaround: as in DashboardGroup, the balance in the group's default currency.
-	Balance       float64    `json:"balance"`
-	ID            string     `json:"id" db:"id"`
-	Email         string     `json:"email" db:"email"`
+	Balance float64 `json:"balance"`
+	ID      string  `json:"id" db:"id"`
+	// Email never leaves the server. People in a group only see each other's names.
+	Email         string     `json:"-" db:"email"`
 	Name          string     `json:"name" db:"name"`
 	AvatarURL     *string    `json:"avatar_url,omitempty" db:"avatar_url"`
 	IsPlaceholder bool       `json:"is_placeholder" db:"is_placeholder"`
@@ -50,6 +51,8 @@ type Group struct {
 	Members         []User    `json:"members,omitempty"`
 	// Only filled in when a single group is loaded.
 	DefaultSplit *DefaultSplit `json:"default_split,omitempty"`
+	// Couples are pairs of members who settle together.
+	Couples [][]string `json:"couples,omitempty"`
 }
 
 // DefaultSplit is how new bills in a group are split unless someone changes it. It stops applying
@@ -149,6 +152,8 @@ type ExpenseVersion struct {
 	ServiceCharge   float64             `json:"service_charge"`
 	ReceiptImageURL *string             `json:"receipt_image_url"`
 	RecurringID     *string             `json:"recurring_id,omitempty"`
+	// ChosenCategory is only there on a deleted bill, to put it back with it.
+	ChosenCategory string `json:"chosen_category,omitempty"`
 }
 
 // Expense makes a new bill that looks like this version.
@@ -236,11 +241,12 @@ type Adjustment struct {
 }
 
 type ExpensePayer struct {
-	ID         string    `json:"id" db:"id"`
-	ExpenseID  string    `json:"expense_id" db:"expense_id"`
+	// No screen needs what is left out, and there are a few of these for each bill.
+	ID         string    `json:"-" db:"id"`
+	ExpenseID  string    `json:"-" db:"expense_id"`
 	UserID     string    `json:"user_id" db:"user_id"`
 	AmountPaid float64   `json:"amount_paid" db:"amount_paid"`
-	CreatedAt  time.Time `json:"created_at" db:"created_at"`
+	CreatedAt  time.Time `json:"-" db:"created_at"`
 }
 
 type Transaction struct {
@@ -256,16 +262,16 @@ type Transaction struct {
 }
 
 type ExpenseSplit struct {
-	ID         string    `json:"id" db:"id"`
-	ExpenseID  string    `json:"expense_id" db:"expense_id"`
+	// No screen needs what is left out, and there are a few of these for each bill.
+	ID         string    `json:"-" db:"id"`
+	ExpenseID  string    `json:"-" db:"expense_id"`
 	UserID     string    `json:"user_id" db:"user_id"`
 	Amount     float64   `json:"amount" db:"amount"`
 	Percentage *float64  `json:"percentage,omitempty" db:"percentage"`
 	Shares     *float64  `json:"shares,omitempty" db:"shares"`
-	CreatedAt  time.Time `json:"created_at" db:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
+	CreatedAt  time.Time `json:"-" db:"created_at"`
+	UpdatedAt  time.Time `json:"-" db:"updated_at"`
 	UserName   string    `json:"user_name,omitempty"`
-	UserEmail  string    `json:"user_email,omitempty"`
 }
 
 type ReceiptItem struct {
@@ -328,6 +334,10 @@ type ReceiptParseResult struct {
 	Total         float64           `json:"total"`
 	Currency      string            `json:"currency"`
 	Place         string            `json:"place"`
+	// Rounding is what the bill itself says it was rounded by.
+	Rounding float64 `json:"rounding"`
+	// Unsure means that what is printed does not explain the total, so a person has to look.
+	Unsure bool `json:"unsure,omitempty"`
 }
 
 type ReceiptItemData struct {
@@ -414,9 +424,16 @@ type FriendGroupBalance struct {
 	Amount    float64 `json:"amount"`
 }
 
-type FriendWithBalance struct {
+// Person is someone who can be added.
+type Person struct {
 	UserInfo
-	Email         string               `json:"email"`
+	// Email is what adds this person: the address that was searched for, or else their ID. It has this
+	// name because older pages use it like that.
+	Email string `json:"email"`
+}
+
+type FriendWithBalance struct {
+	Person
 	NetBalance    float64              `json:"net_balance"`
 	Balances      []CurrencyAmount     `json:"balances,omitempty"`
 	Groups        []DashboardGroup     `json:"groups"`
@@ -512,7 +529,7 @@ type MemoryPhoto struct {
 }
 
 // SharedGroup is what anyone with a group's link can see, without signing in. It must never
-// contain email addresses, receipts or comments.
+// contain email addresses, photos or comments.
 type SharedGroup struct {
 	ID        string         `json:"id"`
 	Name      string         `json:"name"`
@@ -524,6 +541,7 @@ type SharedGroup struct {
 	// Suggestions are still waiting for a member to accept them.
 	Suggestions []Suggestion `json:"suggestions"`
 	HasOpenTab  bool         `json:"has_open_tab"`
+	Couples     [][]string   `json:"couples"`
 }
 
 type SharedMember struct {
@@ -543,6 +561,28 @@ type SharedBill struct {
 	IsPayment   bool               `json:"is_payment"`
 	PaidBy      []string           `json:"paid_by"`
 	Shares      map[string]float64 `json:"shares"`
+	// Items are the lines of a receipt, in their order.
+	Items []SharedItem `json:"items,omitempty"`
+	// Claims are the positions of the items that a guest says they had.
+	Claims  map[string][]int `json:"claims,omitempty"`
+	Version time.Time        `json:"version"`
+}
+
+type SharedItem struct {
+	Name   string   `json:"name"`
+	Price  float64  `json:"price"`
+	People []string `json:"people"`
+}
+
+// ItemClaim is what a guest says they had on a bill.
+type ItemClaim struct {
+	ExpenseID   string    `json:"expense_id"`
+	UserID      string    `json:"user_id"`
+	Description string    `json:"description"`
+	Items       []int     `json:"items"`
+	Version     time.Time `json:"version"`
+	// SentAt tells it from what they said before or after.
+	SentAt time.Time `json:"sent_at"`
 }
 
 // Suggestion is a bill proposed by someone who follows a group's link without signing in.
@@ -597,4 +637,50 @@ type TabTap struct {
 	ID     string `json:"id"`
 	TileID string `json:"tile_id"`
 	UserID string `json:"user_id"`
+}
+
+// UncategorisedBill is a bill that nobody has said yet what it was for.
+type UncategorisedBill struct {
+	ID          string
+	Description string
+	Items       string
+	// Chosen is what a person chose for a bill of the same name.
+	Chosen string
+}
+
+type SpendingBill struct {
+	ID          string `json:"id"`
+	GroupID     string `json:"group_id"`
+	Description string `json:"description"`
+	Date        string `json:"date"`
+	Currency    string `json:"currency"`
+	Category    string `json:"category"`
+	Repeats     bool   `json:"repeats"`
+	// Share and Paid are in the currency of the whole answer.
+	Share float64 `json:"share"`
+	Paid  float64 `json:"paid"`
+	// With is who else had a share.
+	With []string `json:"with"`
+}
+
+// Spending is what one person spent in all of their groups.
+type Spending struct {
+	Currency string `json:"currency"`
+	// IsEstimate means that other currencies were added at today's rates.
+	IsEstimate bool           `json:"is_estimate"`
+	Bills      []SpendingBill `json:"bills"`
+	People     []UserInfo     `json:"people"`
+}
+
+// Ticket is something to show at a door, such as a boarding pass.
+type Ticket struct {
+	ID     string  `json:"id"`
+	UserID string  `json:"user_id"`
+	Title  string  `json:"title"`
+	Day    *string `json:"day"`
+	Pages  int     `json:"pages"`
+	// People is who can see it besides the one who added it. Nil is everyone in the group.
+	People []string `json:"people"`
+	// URLs only work for a few minutes. The phone keeps the pictures.
+	URLs []string `json:"urls"`
 }

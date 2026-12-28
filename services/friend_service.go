@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"math"
+	"strings"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
@@ -12,10 +13,10 @@ import (
 )
 
 type FriendService interface {
-	AddFriendByEmail(ctx context.Context, userID, email string) error
+	AddFriend(ctx context.Context, userID, who string) error
 	GetFriendsWithBalances(ctx context.Context, userID string) ([]models.FriendWithBalance, error)
 	RemoveFriend(ctx context.Context, userID, friendID string) error
-	SearchPotentialFriends(ctx context.Context, userID, query string) ([]models.User, error)
+	SearchPotentialFriends(ctx context.Context, userID, query string) ([]models.Person, error)
 }
 
 type friendService struct {
@@ -36,29 +37,31 @@ func NewFriendService(friendRepo repository.FriendRepository, userRepo repositor
 	}
 }
 
-func (s *friendService) SearchPotentialFriends(ctx context.Context, userID, query string) ([]models.User, error) {
+func (s *friendService) SearchPotentialFriends(ctx context.Context, userID, query string) ([]models.Person, error) {
 	if query == "" {
-		return []models.User{}, nil
+		return []models.Person{}, nil
 	}
-	zap.L().Debug("Searching potential friends", zap.String("query", query))
 	users, err := s.userRepo.Search(ctx, userID, query)
 	if err != nil {
-		zap.L().Error("Failed to search potential friends", zap.String("query", query), zap.Error(err))
+		zap.L().Error("Failed to search potential friends", zap.Error(err))
 		return nil, apperrors.DatabaseError("searching users", err)
 	}
-	return users, nil
+	people := []models.Person{}
+	for _, user := range users {
+		person := personOf(user)
+		if strings.Contains(query, "@") {
+			// Found by an address that they typed, so maybe not someone they know yet.
+			person.Email = strings.TrimSpace(query)
+		}
+		people = append(people, person)
+	}
+	return people, nil
 }
 
-func (s *friendService) AddFriendByEmail(ctx context.Context, userID, email string) error {
-	zap.L().Info("Adding friend by email", zap.String("user_id", userID), zap.String("friend_email", email))
-	friendUser, err := s.userRepo.GetByEmail(ctx, email)
+func (s *friendService) AddFriend(ctx context.Context, userID, who string) error {
+	friendUser, err := findPerson(ctx, s.userRepo, userID, who)
 	if err != nil {
-		if apperrors.IsNotFoundError(err) {
-			zap.L().Debug("User not found by email while adding friend", zap.String("email", email))
-			return apperrors.UserNotFoundByEmail(email)
-		}
-		zap.L().Error("Failed to find user by email", zap.String("email", email), zap.Error(err))
-		return apperrors.DatabaseError("finding user by email", err)
+		return err
 	}
 	if friendUser.ID == userID {
 		zap.L().Warn("User tried to add themselves as friend", zap.String("user_id", userID))
@@ -85,6 +88,10 @@ func (s *friendService) RemoveFriend(ctx context.Context, userID, friendID strin
 	}
 	zap.L().Info("Friend removed successfully", zap.String("user_id", userID), zap.String("friend_id", friendID))
 	return nil
+}
+
+func personOf(user models.User) models.Person {
+	return models.Person{UserInfo: models.UserInfo{ID: user.ID, Name: publicName(user.Name), AvatarURL: user.AvatarURL}, Email: user.ID}
 }
 
 func (s *friendService) GetFriendsWithBalances(ctx context.Context, userID string) ([]models.FriendWithBalance, error) {
@@ -119,7 +126,19 @@ func (s *friendService) GetFriendsWithBalances(ctx context.Context, userID strin
 			continue
 		}
 
+		couples, err := loadCouples(ctx, s.groupRepo, group.ID)
+		if err != nil {
+			return nil, err
+		}
+		// A couple appears as one of the two. If only the other one is a friend, it is about them.
+		friendOf := func(id string) string {
+			if partner := couples.partnerOf(id); id != userID && !friendSet[id] && friendSet[partner] {
+				return partner
+			}
+			return id
+		}
 		for _, settlement := range settlements {
+			settlement.FromUserID, settlement.ToUserID = friendOf(settlement.FromUserID), friendOf(settlement.ToUserID)
 			if settlement.ToUserID == userID && friendSet[settlement.FromUserID] {
 				friendID := settlement.FromUserID
 				if pairwiseBalances[friendID] == nil {
@@ -199,12 +218,7 @@ func (s *friendService) GetFriendsWithBalances(ctx context.Context, userID strin
 		}
 
 		results = append(results, models.FriendWithBalance{
-			UserInfo: models.UserInfo{
-				ID:        friend.ID,
-				Name:      friend.Name,
-				AvatarURL: friend.AvatarURL,
-			},
-			Email:         friend.Email,
+			Person:        personOf(friend),
 			NetBalance:    legacyNetBalance,
 			Balances:      balances,
 			Groups:        commonGroups,

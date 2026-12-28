@@ -3,6 +3,7 @@ package errors
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type ErrorCode string
@@ -198,6 +199,9 @@ func UserNotFound() *AppError {
 }
 
 func UserNotFoundByEmail(email string) *AppError {
+	if !strings.Contains(email, "@") {
+		return UserNotFound()
+	}
 	return &AppError{
 		Type:    ErrorTypeNotFound,
 		Code:    CodeUserNotFound,
@@ -453,6 +457,11 @@ func IsDuplicateError(err error) bool {
 	}
 	errStr := err.Error()
 	return contains(errStr, "duplicate key") || contains(errStr, "unique constraint")
+}
+
+// IsCheckViolation is also true for a bill that the database refused because it does not add up.
+func IsCheckViolation(err error) bool {
+	return err != nil && (contains(err.Error(), "SQLSTATE 23514") || contains(err.Error(), "check constraint"))
 }
 
 func contains(s, substr string) bool {

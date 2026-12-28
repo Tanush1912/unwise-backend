@@ -98,3 +98,43 @@ func (r *LinkRepository) DeleteSuggestion(ctx context.Context, groupID, id strin
 	}
 	return nil
 }
+
+// Claims returns those for bills that have not changed since, the oldest first.
+func (r *LinkRepository) Claims(ctx context.Context, groupID string) ([]models.ItemClaim, error) {
+	rows, err := r.db.Pool.Query(ctx, `
+		SELECT c.expense_id, c.user_id, e.description, c.items, c.version, c.created_at FROM item_claims c
+		JOIN expenses e ON e.id = c.expense_id AND e.updated_at = c.version
+		JOIN group_members m ON m.group_id = e.group_id AND m.user_id = c.user_id
+		WHERE e.group_id = $1 ORDER BY c.created_at`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("getting claims: %w", err)
+	}
+	claims, err := pgx.CollectRows(rows, pgx.RowToStructByPos[models.ItemClaim])
+	if err != nil {
+		return nil, fmt.Errorf("reading claims: %w", err)
+	}
+	return claims, nil
+}
+
+// AddClaim replaces what this person said before. It reports false when the bill has changed, also when that
+// happens at this moment.
+func (r *LinkRepository) AddClaim(ctx context.Context, groupID string, c models.ItemClaim) (bool, error) {
+	tag, err := r.db.Pool.Exec(ctx, `
+		INSERT INTO item_claims (expense_id, user_id, items, version)
+		SELECT id, $3::VARCHAR, $4::INTEGER[], updated_at FROM expenses WHERE id = $1 AND group_id = $2 AND updated_at = $5 FOR SHARE
+		ON CONFLICT (expense_id, user_id) DO UPDATE SET items = EXCLUDED.items, version = EXCLUDED.version, created_at = CLOCK_TIMESTAMP()`,
+		c.ExpenseID, groupID, c.UserID, c.Items, c.Version)
+	if err != nil {
+		return false, fmt.Errorf("adding claim: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// DeleteClaim leaves it when they have said something else since.
+func (r *LinkRepository) DeleteClaim(ctx context.Context, groupID string, c models.ItemClaim) error {
+	if _, err := r.db.Pool.Exec(ctx, `
+		DELETE FROM item_claims c USING expenses e WHERE e.id = c.expense_id AND e.group_id = $1 AND c.expense_id = $2 AND c.user_id = $3 AND c.created_at = $4`, groupID, c.ExpenseID, c.UserID, c.SentAt); err != nil {
+		return fmt.Errorf("deleting claim: %w", err)
+	}
+	return nil
+}

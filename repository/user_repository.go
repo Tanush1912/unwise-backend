@@ -11,6 +11,7 @@ import (
 type UserRepository interface {
 	GetByID(ctx context.Context, id string) (*models.User, error)
 	GetByEmail(ctx context.Context, email string) (*models.User, error)
+	GetKnown(ctx context.Context, userID, id string) (*models.User, error)
 	Create(ctx context.Context, user *models.User) error
 	Update(ctx context.Context, user *models.User) error
 	UpdateAvatarURL(ctx context.Context, userID string, avatarURL string) error
@@ -56,10 +57,24 @@ func (r *userRepository) GetByID(ctx context.Context, id string) (*models.User, 
 	return &user, nil
 }
 
+// GetKnown finds someone by ID who is a friend of this person or in one of their groups.
+func (r *userRepository) GetKnown(ctx context.Context, userID, id string) (*models.User, error) {
+	var user models.User
+	err := r.getQuerier().QueryRow(ctx, `
+		SELECT id, name FROM users u WHERE id = $2 AND NOT is_placeholder AND email IS NOT NULL AND (
+			EXISTS (SELECT 1 FROM friends WHERE user_id = $1 AND friend_id = u.id)
+			OR EXISTS (SELECT 1 FROM group_members a JOIN group_members b ON b.group_id = a.group_id WHERE a.user_id = $1 AND b.user_id = u.id)
+		)`, userID, id).Scan(&user.ID, &user.Name)
+	if err != nil {
+		return nil, fmt.Errorf("getting known user: %w", err)
+	}
+	return &user, nil
+}
+
 func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	var user models.User
 	query := `SELECT id, COALESCE(email, ''), name, avatar_url, is_placeholder, claimed_by, claimed_at, created_at, updated_at 
-	          FROM users WHERE email = $1`
+	          FROM users WHERE LOWER(email) = LOWER($1) ORDER BY email = $1 DESC LIMIT 1`
 
 	err := r.getQuerier().QueryRow(ctx, query, email).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarURL, &user.IsPlaceholder,
@@ -120,6 +135,9 @@ func (r *userRepository) Anonymize(ctx context.Context, id string) error {
 		`DELETE FROM comment_reactions WHERE user_id = $1`,
 		`DELETE FROM comments WHERE user_id = $1`,
 		`DELETE FROM friends WHERE user_id = $1 OR friend_id = $1`,
+		// The clean-up removes the pictures.
+		`DELETE FROM tickets WHERE user_id = $1`,
+		`UPDATE groups SET couples = (SELECT COALESCE(jsonb_agg(p), '[]') FROM jsonb_array_elements(couples) p WHERE NOT p ? $1) WHERE couples::TEXT LIKE '%' || $1 || '%'`,
 		// They stay in their groups, so that old bills keep adding up, but nothing new is on them.
 		`UPDATE recurring_bills SET problem = 'Someone on this bill has deleted their account.' WHERE bill::TEXT LIKE '%' || $1 || '%'`,
 	}
@@ -246,8 +264,15 @@ func (r *userRepository) ClaimPlaceholder(ctx context.Context, placeholderID, ta
 		`UPDATE expenses SET paid_by_user_id = $2 WHERE paid_by_user_id = $1`,
 		`UPDATE suggestions SET paid_by = $2 WHERE paid_by = $1`,
 		`UPDATE tab_taps SET user_id = $2 WHERE user_id = $1`,
+		`UPDATE tickets SET people = ARRAY_REPLACE(people, $1::TEXT, $2::TEXT) WHERE $1::TEXT = ANY(people)`,
 		`UPDATE groups SET default_split = REPLACE(default_split::TEXT, $1, $2)::JSONB WHERE default_split::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE suggestions SET suggested_by = $2 WHERE suggested_by = $1`,
+		// They can change the bill themselves now.
+		`DELETE FROM item_claims WHERE user_id = $1 AND $2 <> ''`,
+		// Someone who is in a couple already stays in that one.
+		`UPDATE groups SET couples = (SELECT COALESCE(jsonb_agg(p), '[]') FROM jsonb_array_elements(couples) p WHERE NOT p ? $1)
+		 WHERE couples::TEXT LIKE '%' || $1 || '%' AND EXISTS (SELECT 1 FROM jsonb_array_elements(couples) p WHERE p ? $2 AND NOT p ? $1)`,
+		`UPDATE groups SET couples = REPLACE(couples::TEXT, $1, $2)::JSONB WHERE couples::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE recurring_bills SET bill = REPLACE(bill::TEXT, $1, $2)::JSONB WHERE bill::TEXT LIKE '%' || $1 || '%'`,
 		`UPDATE expense_history SET before = REPLACE(before::TEXT, $1, $2)::JSONB, after = REPLACE(after::TEXT, $1, $2)::JSONB
 		 WHERE before::TEXT LIKE '%' || $1 || '%' OR after::TEXT LIKE '%' || $1 || '%'`,

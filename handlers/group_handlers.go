@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,10 +20,11 @@ import (
 )
 
 type CreateGroupRequest struct {
-	Name         string           `json:"name"`
-	Type         models.GroupType `json:"type"`
-	Currency     string           `json:"currency"`
-	MemberEmails []string         `json:"member_emails"`
+	Name     string           `json:"name"`
+	Type     models.GroupType `json:"type"`
+	Currency string           `json:"currency"`
+	// MemberEmails can also have the IDs of people they know already.
+	MemberEmails []string `json:"member_emails"`
 }
 
 type UpdateGroupRequest struct {
@@ -30,6 +32,7 @@ type UpdateGroupRequest struct {
 }
 
 type AddMemberRequest struct {
+	// Email can also be the ID of someone they know already.
 	Email string `json:"email"`
 }
 
@@ -208,7 +211,7 @@ func (h *Handlers) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	zap.L().Info("Member added to group", zap.String("group_id", groupID), zap.String("email", req.Email))
+	zap.L().Info("Member added to group", zap.String("group_id", groupID))
 
 	respondJSON(w, http.StatusOK, map[string]string{"message": "Member added successfully"})
 }
@@ -409,6 +412,16 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	group, err := h.groupService.GetByID(r.Context(), groupID, userID)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	names := map[string]string{}
+	for _, member := range group.Members {
+		names[member.ID] = member.Name
+	}
+
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", "attachment;filename=group_export.csv")
 
@@ -423,7 +436,13 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 
 	for _, t := range transactions {
 		paidBy := "Unknown"
-		if t.PaidByUser != nil {
+		if len(t.Payers) > 1 {
+			parts := []string{}
+			for _, payer := range t.Payers {
+				parts = append(parts, fmt.Sprintf("%s %.2f", cmp.Or(names[payer.UserID], "Someone who left"), payer.AmountPaid))
+			}
+			paidBy = strings.Join(parts, ", ")
+		} else if t.PaidByUser != nil {
 			paidBy = t.PaidByUser.Name
 		}
 
@@ -441,6 +460,24 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// SetCouple makes two members settle together, or separates them.
+func (h *Handlers) SetCouple(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	var req struct {
+		Members    [2]string `json:"members"`
+		IsTogether bool      `json:"is_together"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		handleError(w, apperrors.InvalidRequest("Invalid request body. Please provide valid JSON."))
+		return
+	}
+	respond(w, success, h.groupService.SetCouple(r.Context(), chi.URLParam(r, "groupID"), userID, req.Members[0], req.Members[1], req.IsTogether))
 }
 
 func (h *Handlers) SetDefaultSplit(w http.ResponseWriter, r *http.Request) {

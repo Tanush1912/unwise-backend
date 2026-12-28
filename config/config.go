@@ -22,7 +22,9 @@ type Config struct {
 	SupabaseGroupPhotosBucket string
 	SupabaseUserAvatarsBucket string
 	// SupabaseMemoriesBucket has to be private.
+	// SupabaseTicketsBucket has to be private.
 	SupabaseMemoriesBucket string
+	SupabaseTicketsBucket  string
 	AllowedOrigins         []string
 	MaxBodySize            int64
 }
@@ -63,6 +65,7 @@ func Load() (*Config, error) {
 		SupabaseGroupPhotosBucket: getEnv("SUPABASE_GROUP_PHOTOS_BUCKET", "group-photos"),
 		SupabaseUserAvatarsBucket: getEnv("SUPABASE_USER_AVATARS_BUCKET", "user-avatars"),
 		SupabaseMemoriesBucket:    getEnv("SUPABASE_MEMORIES_BUCKET", "memories"),
+		SupabaseTicketsBucket:     getEnv("SUPABASE_TICKETS_BUCKET", "tickets"),
 		AllowedOrigins:            allowedOrigins,
 		MaxBodySize:               maxBodySize,
 	}, nil
