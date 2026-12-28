@@ -35,27 +35,9 @@ func (h *Handlers) UploadUserAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(10 << 20); err != nil {
-		log.Printf("[UploadUserAvatar] Failed to parse multipart form: %v", err)
-		handleError(w, apperrors.InvalidRequest("Failed to parse multipart form. Maximum file size is 10MB."))
-		return
-	}
-
-	file, header, err := r.FormFile("avatar")
+	file, contentType, err := readPicture(r, "avatar")
 	if err != nil {
-		log.Printf("[UploadUserAvatar] Failed to get avatar file: %v", err)
-		handleError(w, apperrors.MissingRequiredField("Avatar image"))
-		return
-	}
-	defer file.Close()
-
-	contentType := header.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "image/jpeg"
-	}
-
-	if contentType != "image/jpeg" && contentType != "image/png" && contentType != "image/webp" && contentType != "image/gif" {
-		handleError(w, apperrors.InvalidRequest("Invalid image format. Supported formats: JPEG, PNG, WebP, GIF."))
+		handleError(w, err)
 		return
 	}
 
@@ -90,27 +72,15 @@ func (h *Handlers) UploadGroupAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(10 << 20); err != nil {
-		log.Printf("[UploadGroupAvatar] Failed to parse multipart form: %v", err)
-		handleError(w, apperrors.InvalidRequest("Failed to parse multipart form. Maximum file size is 10MB."))
+	// Before anything is stored: only members change the picture.
+	if _, err := h.groupService.GetByID(r.Context(), groupID, userID); err != nil {
+		handleError(w, err)
 		return
 	}
 
-	file, header, err := r.FormFile("avatar")
+	file, contentType, err := readPicture(r, "avatar")
 	if err != nil {
-		log.Printf("[UploadGroupAvatar] Failed to get avatar file: %v", err)
-		handleError(w, apperrors.MissingRequiredField("Avatar image"))
-		return
-	}
-	defer file.Close()
-
-	contentType := header.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "image/jpeg"
-	}
-
-	if contentType != "image/jpeg" && contentType != "image/png" && contentType != "image/webp" && contentType != "image/gif" {
-		handleError(w, apperrors.InvalidRequest("Invalid image format. Supported formats: JPEG, PNG, WebP, GIF."))
+		handleError(w, err)
 		return
 	}
 

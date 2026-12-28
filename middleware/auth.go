@@ -32,6 +32,9 @@ type AuthMiddleware struct {
 	publicKeys   map[string]*ecdsa.PublicKey
 	lastFetch    time.Time
 	fetchTimeout time.Duration
+	// fetchMu is held while asking for keys. It also guards lastTry.
+	fetchMu sync.Mutex
+	lastTry time.Time
 }
 
 func NewAuthMiddleware(jwtSecret, supabaseURL string) *AuthMiddleware {
@@ -93,29 +96,26 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 				log.Printf("[AUTH] Unexpected signing method: %v", alg)
 				return nil, fmt.Errorf("unexpected signing method: %v", alg)
 			}
-		})
+		}, jwt.WithExpirationRequired(), jwt.WithAudience("authenticated"))
 
 		if err != nil {
-			log.Printf("[AUTH] Token parsing failed for %s %s: %v", r.Method, r.URL.Path, err)
-			respondError(w, http.StatusUnauthorized, fmt.Sprintf("invalid token: %v", err))
+			log.Printf("[AUTH] Token refused: %v", err)
+			respondError(w, http.StatusUnauthorized, "invalid token")
 			return
 		}
 
 		if !token.Valid {
-			log.Printf("[AUTH] Token is invalid for %s %s", r.Method, r.URL.Path)
 			respondError(w, http.StatusUnauthorized, "invalid token")
 			return
 		}
 
 		claims, ok := token.Claims.(jwt.MapClaims)
 		if !ok {
-			log.Printf("[AUTH] Invalid token claims type for %s %s", r.Method, r.URL.Path)
 			respondError(w, http.StatusUnauthorized, "invalid token claims")
 			return
 		}
 		userID, ok := claims["sub"].(string)
 		if !ok {
-			log.Printf("[AUTH] User ID not found in token claims for %s %s (claims: %v)", r.Method, r.URL.Path, claims)
 			respondError(w, http.StatusUnauthorized, "user id not found in token")
 			return
 		}
@@ -142,13 +142,6 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 	})
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 func GetUserID(ctx context.Context) (string, bool) {
 	userID, ok := ctx.Value(UserIDKey).(string)
 	return userID, ok
@@ -164,33 +157,57 @@ func GetUserName(ctx context.Context) (string, bool) {
 	return name, ok
 }
 
+// getSupabasePublicKey asks for new keys at most once a minute. Anyone can send a token that names an
+// unknown key, and must not make others wait for that.
 func (m *AuthMiddleware) getSupabasePublicKey(kid string) (*ecdsa.PublicKey, error) {
+	key, isFresh := m.knownKey(kid)
+	if key != nil && isFresh {
+		return key, nil
+	}
+	if key != nil {
+		// Old, but good until somebody has the new ones.
+		if !m.fetchMu.TryLock() {
+			return key, nil
+		}
+	} else {
+		m.fetchMu.Lock()
+	}
+	defer m.fetchMu.Unlock()
+
+	// Somebody else can have got them in the meantime.
+	if key, isFresh = m.knownKey(kid); key != nil && isFresh {
+		return key, nil
+	}
+	pause := time.Minute
+	if m.lastFetch.IsZero() {
+		// Nobody can sign in before the first keys are here.
+		pause = 2 * time.Second
+	}
+	if time.Since(m.lastTry) >= pause {
+		err := m.fetchKeys()
+		m.lastTry = time.Now()
+		if err != nil && key == nil {
+			return nil, err
+		}
+		if fetched, _ := m.knownKey(kid); fetched != nil || err == nil {
+			key = fetched
+		}
+	}
+	if key == nil {
+		return nil, fmt.Errorf("unknown key")
+	}
+	return key, nil
+}
+
+func (m *AuthMiddleware) knownKey(kid string) (*ecdsa.PublicKey, bool) {
 	m.publicKeyMu.RLock()
-	if m.publicKeys != nil && time.Since(m.lastFetch) < m.fetchTimeout {
-		if key, ok := m.publicKeys[kid]; ok {
-			defer m.publicKeyMu.RUnlock()
-			return key, nil
-		}
-		if kid == "" && len(m.publicKeys) > 0 {
-			for _, key := range m.publicKeys {
-				defer m.publicKeyMu.RUnlock()
-				return key, nil
-			}
-		}
-	}
-	m.publicKeyMu.RUnlock()
+	defer m.publicKeyMu.RUnlock()
+	return m.publicKeys[kid], time.Since(m.lastFetch) < m.fetchTimeout
+}
 
-	m.publicKeyMu.Lock()
-	defer m.publicKeyMu.Unlock()
-
-	if m.publicKeys != nil && time.Since(m.lastFetch) < m.fetchTimeout {
-		if key, ok := m.publicKeys[kid]; ok {
-			return key, nil
-		}
-	}
-
+func (m *AuthMiddleware) fetchKeys() error {
 	if m.supabaseURL == "" {
-		return nil, fmt.Errorf("SUPABASE_URL not configured")
+		return fmt.Errorf("SUPABASE_URL not configured")
 	}
 
 	baseURL := strings.TrimSuffix(m.supabaseURL, "/")
@@ -218,7 +235,7 @@ func (m *AuthMiddleware) getSupabasePublicKey(kid string) (*ecdsa.PublicKey, err
 	}
 
 	if resp == nil {
-		return nil, fmt.Errorf("failed to fetch JWKS from Supabase")
+		return fmt.Errorf("failed to fetch JWKS from Supabase")
 	}
 	defer resp.Body.Close()
 
@@ -233,7 +250,7 @@ func (m *AuthMiddleware) getSupabasePublicKey(kid string) (*ecdsa.PublicKey, err
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
-		return nil, fmt.Errorf("failed to decode JWKS: %w", err)
+		return fmt.Errorf("failed to decode JWKS: %w", err)
 	}
 
 	newPublicKeys := make(map[string]*ecdsa.PublicKey)
@@ -255,19 +272,11 @@ func (m *AuthMiddleware) getSupabasePublicKey(kid string) (*ecdsa.PublicKey, err
 		newPublicKeys[key.Kid] = pubKey
 	}
 
+	m.publicKeyMu.Lock()
+	defer m.publicKeyMu.Unlock()
 	m.publicKeys = newPublicKeys
 	m.lastFetch = time.Now()
-
-	if key, ok := m.publicKeys[kid]; ok {
-		return key, nil
-	}
-	if kid == "" && len(m.publicKeys) > 0 {
-		for _, key := range m.publicKeys {
-			return key, nil
-		}
-	}
-
-	return nil, fmt.Errorf("key with kid %s not found in JWKS (available keys: %d)", kid, len(m.publicKeys))
+	return nil
 }
 
 func getCurve(crv string) *elliptic.CurveParams {

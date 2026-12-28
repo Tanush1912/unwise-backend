@@ -1,4 +1,4 @@
-FROM golang:alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /app
 RUN apk add --no-cache git
@@ -11,7 +11,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o main ./cmd/server/main.go
 FROM alpine:latest
 RUN apk --no-cache add ca-certificates
 
-WORKDIR /root/
+WORKDIR /app
+USER nobody
 
 COPY --from=builder /app/main .
 

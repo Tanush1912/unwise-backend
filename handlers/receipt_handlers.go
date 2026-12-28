@@ -19,22 +19,10 @@ func (h *Handlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(10 << 20); err != nil {
-		log.Printf("[ScanReceipt] Failed to parse multipart form: %v", err)
-		handleError(w, apperrors.InvalidRequest("Failed to parse multipart form. Please ensure the request is properly formatted."))
-		return
-	}
-	file, header, err := r.FormFile("image")
+	file, contentType, err := readPicture(r, "image")
 	if err != nil {
-		log.Printf("[ScanReceipt] Failed to get image file: %v", err)
-		handleError(w, apperrors.MissingRequiredField("Image file"))
+		handleError(w, err)
 		return
-	}
-	defer file.Close()
-
-	contentType := header.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "image/jpeg"
 	}
 
 	filename := uuid.New().String() + "_" + time.Now().Format("20060102_150405")

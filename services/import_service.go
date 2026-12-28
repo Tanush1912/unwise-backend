@@ -476,7 +476,8 @@ func (s *importService) parseSplitwiseRow(record []string, memberNames []string,
 
 	costStr := strings.TrimSpace(record[3])
 	cost, err := strconv.ParseFloat(costStr, 64)
-	if err != nil {
+	// "NaN" and "Inf" are numbers to ParseFloat, and one such bill hides all others of the group.
+	if err != nil || math.IsNaN(cost) || math.IsInf(cost, 0) || cost < 0 {
 		return nil, fmt.Errorf("invalid cost: %s", costStr)
 	}
 
@@ -500,7 +501,7 @@ func (s *importService) parseSplitwiseRow(record []string, memberNames []string,
 		}
 
 		balance, err := strconv.ParseFloat(balanceStr, 64)
-		if err != nil {
+		if err != nil || math.IsNaN(balance) || math.IsInf(balance, 0) {
 			balances[memberName] = 0
 			continue
 		}

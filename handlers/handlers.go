@@ -70,12 +70,13 @@ func NewHandlers(
 
 // RegisterRoutes puts addDue before everything that shows balances or bills.
 func (h *Handlers) RegisterRoutes(r chi.Router, addDue func(http.Handler) http.Handler) {
+	limitAddresses := middleware.LimitByUser(services.AddressRateLimit)
 	r.With(addDue).Get("/dashboard", h.GetDashboard)
 
 	r.Route("/friends", func(r chi.Router) {
 		r.With(addDue).Get("/", h.GetFriends)
-		r.Get("/search", h.SearchPotentialFriends)
-		r.Post("/", h.AddFriend)
+		r.With(limitAddresses).Get("/search", h.SearchPotentialFriends)
+		r.With(limitAddresses).Post("/", h.AddFriend)
 		r.Delete("/{friendID}", h.RemoveFriend)
 	})
 
@@ -88,7 +89,7 @@ func (h *Handlers) RegisterRoutes(r chi.Router, addDue func(http.Handler) http.H
 		r.Put("/{groupID}/currency", h.UpdateDefaultCurrency)
 		r.Put("/{groupID}/default-split", h.SetDefaultSplit)
 		r.Put("/{groupID}/couples", h.SetCouple)
-		r.Post("/{groupID}/members", h.AddMember)
+		r.With(limitAddresses).Post("/{groupID}/members", h.AddMember)
 		r.Post("/{groupID}/placeholders", h.AddPlaceholderMember)
 		r.Delete("/{groupID}/members/{userID}", h.RemoveMember)
 		r.With(addDue).Get("/{groupID}/expenses", h.GetExpenses)
