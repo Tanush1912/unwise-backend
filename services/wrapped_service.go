@@ -267,8 +267,7 @@ func wrappedOffer(bills []models.Transaction, groupType models.GroupType, settle
 	}
 	slices.Sort(dates)
 	first, last := dates[0], dates[len(dates)-1]
-	isRepeating := slices.ContainsFunc(bills, func(b models.Transaction) bool { return b.RecurringID != nil })
-	if groupType == models.GroupTypeHome || isRepeating || (daysBetween(first, last)+1 > maxTripDays && groupType != models.GroupTypeTrip) {
+	if groupType == models.GroupTypeHome || (daysBetween(first, last)+1 > maxTripDays && groupType != models.GroupTypeTrip) {
 		return ""
 	}
 	longestGap := 0
