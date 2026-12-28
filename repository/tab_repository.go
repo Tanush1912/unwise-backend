@@ -125,13 +125,23 @@ func (r *TabRepository) AddTile(ctx context.Context, tabID string, tile models.T
 			return fmt.Errorf("adding tile: %w", err)
 		}
 		if len(userIDs) > 0 {
-			isAdded, err = insertTaps(ctx, q, tabID, tile.ID, tile.ID, userIDs, mostTaps)
+			isOrdered, err := insertTaps(ctx, q, tabID, tile.ID, tile.ID, userIDs, mostTaps)
+			if err == nil && !isOrdered {
+				err = errNotOrdered
+			}
+			isAdded = err == nil
 			return err
 		}
 		return q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tab_tiles WHERE id = $1 AND tab_id = $2)`, tile.ID, tabID).Scan(&isAdded)
 	})
+	if errors.Is(err, errNotOrdered) {
+		return false, nil
+	}
 	return isAdded, err
 }
+
+// errNotOrdered takes a new tile back when nobody could order it.
+var errNotOrdered = errors.New("not ordered")
 
 // lockOpenTab waits for an expense that is closing the tab, so that nothing can slip in unseen.
 func lockOpenTab(ctx context.Context, q database.Querier, tabID string) (bool, error) {
