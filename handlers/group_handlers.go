@@ -25,10 +25,23 @@ type CreateGroupRequest struct {
 	Currency string           `json:"currency"`
 	// MemberEmails can also have the IDs of people they know already.
 	MemberEmails []string `json:"member_emails"`
+	// Guests are people without an account, by name.
+	Guests []string `json:"guests"`
 }
 
 type UpdateGroupRequest struct {
-	Name string `json:"name"`
+	// Either can be left out.
+	Name string           `json:"name"`
+	Type models.GroupType `json:"type"`
+}
+
+// pickedType is empty when nothing, or nothing that exists, was picked.
+func pickedType(t models.GroupType) models.GroupType {
+	switch t = models.GroupType(strings.ToUpper(string(t))); t {
+	case models.GroupTypeTrip, models.GroupTypeHome, models.GroupTypeCouple, models.GroupTypeOther:
+		return t
+	}
+	return ""
 }
 
 type AddMemberRequest struct {
@@ -105,14 +118,7 @@ func (h *Handlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	groupType := models.GroupType(strings.ToUpper(string(req.Type)))
-	switch groupType {
-	case models.GroupTypeTrip, models.GroupTypeHome, models.GroupTypeCouple, models.GroupTypeOther:
-	default:
-		groupType = models.GroupTypeOther
-	}
-
-	group, err := h.groupService.Create(r.Context(), userID, name, groupType, strings.TrimSpace(strings.ToUpper(req.Currency)), req.MemberEmails)
+	group, err := h.groupService.Create(r.Context(), userID, name, pickedType(req.Type), strings.TrimSpace(strings.ToUpper(req.Currency)), req.MemberEmails, req.Guests)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -142,17 +148,21 @@ func (h *Handlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
+	name, groupType := strings.TrimSpace(req.Name), pickedType(req.Type)
+	if req.Type != "" && groupType == "" {
+		handleError(w, apperrors.InvalidRequest("Unknown group type."))
+		return
+	}
+	if name == "" && groupType == "" {
 		handleError(w, apperrors.MissingRequiredField("Group name"))
 		return
 	}
-	if len(name) < services.MinGroupNameLength || len(name) > services.MaxGroupNameLength {
+	if name != "" && (len(name) < services.MinGroupNameLength || len(name) > services.MaxGroupNameLength) {
 		handleError(w, apperrors.InvalidRequest(fmt.Sprintf("Group name must be between %d and %d characters.", services.MinGroupNameLength, services.MaxGroupNameLength)))
 		return
 	}
 
-	group, err := h.groupService.Update(r.Context(), groupID, userID, name)
+	group, err := h.groupService.Update(r.Context(), groupID, userID, name, groupType)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -311,6 +321,8 @@ type SettleUpRequest struct {
 	// Settles debts exactly as shown on screen, together. Used instead of the fields above,
 	// which record a payment of any size.
 	Payments []models.Settlement `json:"payments"`
+	// What the payer was owed (or owed, below zero) on the screen where this was typed.
+	PayerNet *float64 `json:"payer_net"`
 }
 
 func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
@@ -336,7 +348,7 @@ func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
 		payments = []models.Settlement{{FromUserID: req.PayerID, ToUserID: req.ReceiverID, Amount: req.Amount, Currency: req.Currency}}
 	}
 
-	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments, len(req.Payments) > 0)
+	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments, len(req.Payments) > 0, req.PayerNet)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -428,7 +440,7 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 	writer := csv.NewWriter(w)
 	defer writer.Flush()
 
-	header := []string{"Date", "Description", "Category", "Cost", "Currency", "Paid By", "Your Share"}
+	header := []string{"Date", "Description", "Category", "Cost", "Currency", "Paid By", "Your Share", "You Sent", "You Received"}
 	if err := writer.Write(header); err != nil {
 		handleError(w, apperrors.InternalError(err))
 		return
@@ -446,6 +458,29 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 			paidBy = t.PaidByUser.Name
 		}
 
+		// A payment is not spending, so the shares can be added up.
+		money := func(amount float64) string {
+			if amount == 0 {
+				return ""
+			}
+			return strconv.FormatFloat(amount, 'f', 2, 64)
+		}
+		share, sent, received := strconv.FormatFloat(t.UserShare, 'f', 2, 64), "", ""
+		if t.Category != models.TransactionCategoryExpense {
+			paid, got := 0.0, 0.0
+			for _, payer := range t.Payers {
+				if payer.UserID == userID {
+					paid += payer.AmountPaid
+				}
+			}
+			for _, split := range t.Splits {
+				if split.UserID == userID {
+					got += split.Amount
+				}
+			}
+			share, sent, received = "", money(paid), money(got)
+		}
+
 		record := []string{
 			t.Date,
 			t.Description,
@@ -453,7 +488,9 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 			strconv.FormatFloat(t.TotalAmount, 'f', 2, 64),
 			t.Currency,
 			paidBy,
-			strconv.FormatFloat(t.UserShare, 'f', 2, 64),
+			share,
+			sent,
+			received,
 		}
 		if err := writer.Write(record); err != nil {
 			handleError(w, apperrors.InternalError(err))

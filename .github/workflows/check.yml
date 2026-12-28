@@ -1,0 +1,38 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: local
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Every migration runs on an empty database
+        env:
+          PGPASSWORD: local
+        run: for f in migrations/*.up.sql; do psql -q -v ON_ERROR_STOP=1 -1 -h localhost -U postgres -f "$f" || exit 1; done
+      - name: A bill that does not add up is refused
+        env:
+          PGPASSWORD: local
+        run: |
+          psql -q -v ON_ERROR_STOP=1 -h localhost -U postgres -c "INSERT INTO users (id, email, name) VALUES ('u', 'u@example.com', 'U'); INSERT INTO groups (id, name) VALUES ('g', 'G')"
+          if psql -q -v ON_ERROR_STOP=1 -h localhost -U postgres -c "INSERT INTO expenses (id, group_id, total_amount, description, type, category, transaction_timestamp, date_only, time_only) VALUES ('e', 'g', 10, 'x', 'EQUAL', 'EXPENSE', NOW(), CURRENT_DATE, '12:00')" 2> refused.txt; then echo "It was accepted"; exit 1; fi
+          grep "does not add up" refused.txt

@@ -32,6 +32,7 @@ func (h *LinkHandlers) RegisterPublicRoutes(r chi.Router, addDue func(http.Handl
 
 func (h *LinkHandlers) RegisterRoutes(r chi.Router) {
 	r.Post("/groups/{groupID}/link", h.groupCode)
+	r.Put("/groups/{groupID}/link", h.setHidesBills)
 	r.Get("/groups/{groupID}/suggestions", h.getSuggestions)
 	r.Delete("/groups/{groupID}/suggestions/{suggestionID}", h.deleteSuggestion)
 	r.Get("/groups/{groupID}/claims", h.getClaims)
@@ -148,8 +149,34 @@ func (h *LinkHandlers) groupCode(w http.ResponseWriter, r *http.Request) {
 		handleError(w, err)
 		return
 	}
-	code, err := h.linkService.GroupCode(r.Context(), chi.URLParam(r, "groupID"), userID, req.Reset)
-	respond(w, map[string]string{"code": code}, err)
+	groupID := chi.URLParam(r, "groupID")
+	code, err := h.linkService.GroupCode(r.Context(), groupID, userID, req.Reset)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	hides, err := h.linkService.HidesBills(r.Context(), groupID)
+	respond(w, map[string]any{"code": code, "hides_bills": hides}, err)
+}
+
+func (h *LinkHandlers) setHidesBills(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserID(r)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	var req struct {
+		HidesBills *bool `json:"hides_bills"`
+	}
+	if err := decodeOptional(r, &req); err != nil {
+		handleError(w, err)
+		return
+	}
+	if req.HidesBills == nil {
+		handleError(w, apperrors.MissingRequiredField("hides_bills"))
+		return
+	}
+	respond(w, success, h.linkService.SetHidesBills(r.Context(), chi.URLParam(r, "groupID"), userID, *req.HidesBills))
 }
 
 func (h *LinkHandlers) friendCode(w http.ResponseWriter, r *http.Request) {

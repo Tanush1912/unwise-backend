@@ -47,8 +47,8 @@ func (m *mockExpenseRepo) IsOpenSuggestion(ctx context.Context, id string) (bool
 func (m *mockExpenseRepo) IsIDTaken(ctx context.Context, id, groupID string) (bool, error) {
 	return false, nil
 }
-func (m *mockExpenseRepo) CloseTab(ctx context.Context, id, groupID string) (int, error) {
-	return 0, nil
+func (m *mockExpenseRepo) CloseTab(ctx context.Context, id, groupID string) (int, bool, error) {
+	return 0, false, nil
 }
 func (m *mockExpenseRepo) Update(ctx context.Context, expense *models.Expense) (bool, error) {
 	return true, nil
@@ -138,7 +138,9 @@ func (m *mockGroupRepo) GetGroupsWithLastActivity(ctx context.Context, userID st
 	return nil, nil
 }
 func (m *mockGroupRepo) Create(ctx context.Context, group *models.Group) error { return nil }
-func (m *mockGroupRepo) Update(ctx context.Context, group *models.Group) error { return nil }
+func (m *mockGroupRepo) Update(ctx context.Context, groupID, name string, groupType models.GroupType) error {
+	return nil
+}
 func (m *mockGroupRepo) UpdateAvatarURL(ctx context.Context, groupID, avatarURL string) error {
 	return nil
 }

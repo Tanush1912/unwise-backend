@@ -40,9 +40,11 @@ const (
 )
 
 type Group struct {
-	ID              string    `json:"id" db:"id"`
-	Name            string    `json:"name" db:"name"`
-	Type            GroupType `json:"type" db:"type"`
+	ID   string    `json:"id" db:"id"`
+	Name string    `json:"name" db:"name"`
+	Type GroupType `json:"type" db:"type"`
+	// IsTypePicked is false when nobody said what kind of group it is.
+	IsTypePicked    bool      `json:"is_type_picked"`
 	DefaultCurrency string    `json:"default_currency" db:"default_currency"`
 	AvatarURL       *string   `json:"avatar_url,omitempty" db:"avatar_url"`
 	CreatedAt       time.Time `json:"created_at" db:"created_at"`
@@ -129,6 +131,8 @@ type Expense struct {
 	RecurringID *string `json:"recurring_id,omitempty"`
 	// TabVersion is which version of the live tab this expense was made from.
 	TabVersion *int `json:"-"`
+	// KnowsSharedPlates is set by apps that count a shared plate once.
+	KnowsSharedPlates bool `json:"-"`
 }
 
 // ExpenseVersion is a whole bill at one moment. Lists of people are lists and not maps, because
@@ -254,7 +258,7 @@ type Transaction struct {
 	PaidByUser      *User   `json:"paid_by_user,omitempty"`
 	Type            string  `json:"type,omitempty"`
 	UserShare       float64 `json:"user_share,omitempty"`
-	UserNetAmount   float64 `json:"user_net_amount,omitempty"`
+	UserNetAmount   float64 `json:"user_net_amount"`
 	UserIsOwed      bool    `json:"user_is_owed,omitempty"`
 	UserIsLent      bool    `json:"user_is_lent,omitempty"`
 	UserIsPayer     bool    `json:"user_is_payer,omitempty"`
@@ -410,6 +414,13 @@ type DashboardActivity struct {
 	ReceiptImageURL *string   `json:"receipt_image_url,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	Date            time.Time `json:"date"`
+	// Day is the date as it was written down, whatever the time zone of who is looking.
+	Day string `json:"day"`
+	// UserNet is what the bill changed for this person: positive when they are owed.
+	UserNet float64 `json:"user_net"`
+	PaidBy  string  `json:"paid_by"`
+	// IsInvolved is also true for a bill that changed nothing, like one that someone paid just for themselves.
+	IsInvolved bool `json:"is_involved"`
 }
 type Friend struct {
 	UserID    string    `json:"user_id" db:"user_id"`
@@ -468,24 +479,29 @@ type Wrapped struct {
 	Offer string `json:"offer,omitempty"`
 	// OfferKey changes with every new offer, so that people see each one once.
 	OfferKey string `json:"offer_key,omitempty"`
-	Bills    int    `json:"bills"`
+	// GroupType is what someone picked, or what the bills look like. Empty when they do not say.
+	GroupType GroupType `json:"group_type,omitempty"`
+	Bills     int       `json:"bills"`
 	// Everything below is missing when there are too few bills to say anything.
 	*WrappedFacts
 }
 
 type WrappedFacts struct {
-	From       string          `json:"from"`
-	To         string          `json:"to"`
-	Currency   string          `json:"currency"`
-	IsEstimate bool            `json:"is_estimate"`
-	Total      float64         `json:"total"`
-	People     int             `json:"people"`
-	Days       []WrappedDay    `json:"days"`
-	WorstDay   string          `json:"worst_day,omitempty"`
-	Payers     []WrappedPerson `json:"payers"`
-	TopPayer   string          `json:"top_payer,omitempty"`
-	Biggest    WrappedBill     `json:"biggest"`
-	NeverPaid  *WrappedPerson  `json:"never_paid,omitempty"`
+	From       string  `json:"from"`
+	To         string  `json:"to"`
+	Currency   string  `json:"currency"`
+	IsEstimate bool    `json:"is_estimate"`
+	Total      float64 `json:"total"`
+	People     int     `json:"people"`
+	// Days are whole months, like "2026-03", or years, like "2026", when the story is that long.
+	Days []WrappedDay `json:"days"`
+	// Night has every bill with its time when all of them are from one night.
+	Night     []WrappedLine   `json:"night,omitempty"`
+	WorstDay  string          `json:"worst_day,omitempty"`
+	Payers    []WrappedPerson `json:"payers"`
+	TopPayer  string          `json:"top_payer,omitempty"`
+	Biggest   WrappedBill     `json:"biggest"`
+	NeverPaid *WrappedPerson  `json:"never_paid,omitempty"`
 }
 
 type WrappedDay struct {
@@ -508,6 +524,7 @@ type WrappedBill struct {
 
 // WrappedLine is an item from the receipt or, without a receipt, someone's share.
 type WrappedLine struct {
+	Time   string  `json:"time,omitempty"`
 	Name   string  `json:"name,omitempty"`
 	UserID string  `json:"user_id,omitempty"`
 	Amount float64 `json:"amount"`
@@ -541,7 +558,9 @@ type SharedGroup struct {
 	// Suggestions are still waiting for a member to accept them.
 	Suggestions []Suggestion `json:"suggestions"`
 	HasOpenTab  bool         `json:"has_open_tab"`
-	Couples     [][]string   `json:"couples"`
+	// HidesBills means that only joining is possible: there are no bills or balances in here.
+	HidesBills bool       `json:"hides_bills"`
+	Couples    [][]string `json:"couples"`
 }
 
 type SharedMember struct {
@@ -631,6 +650,8 @@ type TabTile struct {
 	Kind string `json:"kind"`
 	// Counts holds how many each person had, by user ID.
 	Counts map[string]int `json:"counts"`
+	// IsShared means one plate for everyone on it, so each count is 1. Another plate is another tile.
+	IsShared bool `json:"is_shared"`
 }
 
 type TabTap struct {

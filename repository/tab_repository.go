@@ -79,10 +79,12 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 		return nil, fmt.Errorf("getting tab version: %w", err)
 	}
 	rows, err := r.db.Pool.Query(ctx, `
-		SELECT t.id, t.name, t.emoji, t.kind, COALESCE(c.counts, '{}') FROM tab_tiles t
+		SELECT t.id, t.name, t.emoji, t.kind, COALESCE(c.counts, '{}'), t.is_shared FROM tab_tiles t
 		LEFT JOIN (
 			SELECT tile_id, jsonb_object_agg(user_id, n) counts
-			FROM (SELECT tile_id, user_id, COUNT(*) n FROM tab_taps WHERE tab_id = $1 AND removed_by IS NULL GROUP BY tile_id, user_id) x GROUP BY tile_id
+			-- A shared tile is one plate: whoever is on it is on it once, however often they tapped.
+			FROM (SELECT p.tile_id, p.user_id, CASE WHEN bool_or(s.is_shared) THEN 1 ELSE COUNT(*) END n FROM tab_taps p JOIN tab_tiles s ON s.id = p.tile_id
+				WHERE p.tab_id = $1 AND p.removed_by IS NULL GROUP BY p.tile_id, p.user_id) x GROUP BY tile_id
 		) c ON c.tile_id = t.id
 		WHERE t.tab_id = $1 ORDER BY t.created_at, t.id`, id)
 	if err != nil {
@@ -110,48 +112,78 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 	return tab, nil
 }
 
-// AddTile reports false when the tab is full.
-func (r *TabRepository) AddTile(ctx context.Context, tabID string, tile models.TabTile, most int) (bool, error) {
-	tag, err := r.db.Pool.Exec(ctx, `
-		INSERT INTO tab_tiles (id, tab_id, name, emoji, kind) SELECT $1, $2::varchar, $3, $4, $6
-		WHERE (SELECT COUNT(*) FROM tab_tiles WHERE tab_id = $2::varchar) < $5`, tile.ID, tabID, tile.Name, tile.Emoji, most, tile.Kind)
-	if err != nil {
-		return false, fmt.Errorf("adding tile: %w", err)
+// AddTile also gives one to each person, together with the tile, so that a lost connection never
+// leaves it on the tab with nobody having ordered it. Repeating a request changes nothing. It
+// reports false when the tab is full or closed.
+func (r *TabRepository) AddTile(ctx context.Context, tabID string, tile models.TabTile, userIDs []string, mostTiles, mostTaps int) (isAdded bool, err error) {
+	err = r.db.WithTx(ctx, func(q database.Querier) error {
+		if isOpen, err := lockOpenTab(ctx, q, tabID); err != nil || !isOpen {
+			return err
+		}
+		if _, err := q.Exec(ctx, `
+			INSERT INTO tab_tiles (id, tab_id, name, emoji, kind, is_shared) SELECT $1, $2::varchar, $3, $4, $6, $7
+			WHERE (SELECT COUNT(*) FROM tab_tiles WHERE tab_id = $2::varchar) < $5
+			ON CONFLICT (id) DO NOTHING`, tile.ID, tabID, tile.Name, tile.Emoji, mostTiles, tile.Kind, tile.IsShared); err != nil {
+			return fmt.Errorf("adding tile: %w", err)
+		}
+		if len(userIDs) > 0 {
+			isOrdered, err := insertTaps(ctx, q, tabID, tile.ID, tile.ID, userIDs, mostTaps)
+			if err == nil && !isOrdered {
+				err = errNotOrdered
+			}
+			isAdded = err == nil
+			return err
+		}
+		return q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tab_tiles WHERE id = $1 AND tab_id = $2)`, tile.ID, tabID).Scan(&isAdded)
+	})
+	if errors.Is(err, errNotOrdered) {
+		return false, nil
 	}
-	return tag.RowsAffected() == 1, nil
+	return isAdded, err
+}
+
+// errNotOrdered takes a new tile back when nobody could order it.
+var errNotOrdered = errors.New("not ordered")
+
+// lockOpenTab waits for an expense that is closing the tab, so that nothing can slip in unseen.
+func lockOpenTab(ctx context.Context, q database.Querier, tabID string) (bool, error) {
+	tag, err := q.Exec(ctx, `SELECT 1 FROM tabs WHERE id = $1 AND closed_at IS NULL FOR SHARE`, tabID)
+	if err != nil {
+		return false, fmt.Errorf("locking tab: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func insertTaps(ctx context.Context, q database.Querier, tabID, id, tileID string, userIDs []string, most int) (bool, error) {
+	// Looks at the members again, because a guest's place can have been taken in the meantime.
+	tag, err := q.Exec(ctx, `
+		INSERT INTO tab_taps (id, tab_id, tile_id, user_id)
+		SELECT $1::varchar || ':' || m.user_id, b.id, $3::varchar, m.user_id
+		FROM tabs b JOIN group_members m ON m.group_id = b.group_id AND m.user_id = ANY($4::varchar[])
+		WHERE b.id = $2::varchar
+		  AND EXISTS (SELECT 1 FROM tab_tiles WHERE id = $3::varchar AND tab_id = $2::varchar)
+		  AND (SELECT COUNT(*) FROM tab_taps WHERE tab_id = $2::varchar) < $5
+		ON CONFLICT (id) DO UPDATE SET user_id = tab_taps.user_id`, id, tabID, tileID, userIDs, most)
+	if err != nil {
+		return false, fmt.Errorf("adding taps: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // Tap adds one of the tile for each person. The IDs are made from the given one, so repeating a
 // request changes nothing. It reports false when the tab is full or closed, or the tile is not on it.
-// The lock waits for an expense that is closing the tab, so no tap can slip in unseen.
 func (r *TabRepository) Tap(ctx context.Context, tabID, id, tileID string, userIDs []string, most int) (isAdded bool, err error) {
 	err = r.db.WithTx(ctx, func(q database.Querier) error {
-		tag, err := q.Exec(ctx, `SELECT 1 FROM tabs WHERE id = $1 AND closed_at IS NULL FOR SHARE`, tabID)
-		if err != nil {
-			return fmt.Errorf("locking tab: %w", err)
+		if isOpen, err := lockOpenTab(ctx, q, tabID); err != nil || !isOpen {
+			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		// Looks at the members again, because a guest's place can have been taken in the meantime.
-		tag, err = q.Exec(ctx, `
-			INSERT INTO tab_taps (id, tab_id, tile_id, user_id)
-			SELECT $1::varchar || ':' || m.user_id, b.id, $3::varchar, m.user_id
-			FROM tabs b JOIN group_members m ON m.group_id = b.group_id AND m.user_id = ANY($4::varchar[])
-			WHERE b.id = $2::varchar
-			  AND EXISTS (SELECT 1 FROM tab_tiles WHERE id = $3::varchar AND tab_id = $2::varchar)
-			  AND (SELECT COUNT(*) FROM tab_taps WHERE tab_id = $2::varchar) < $5
-			ON CONFLICT (id) DO UPDATE SET user_id = tab_taps.user_id`, id, tabID, tileID, userIDs, most)
-		if err != nil {
-			return fmt.Errorf("adding taps: %w", err)
-		}
-		isAdded = tag.RowsAffected() > 0
-		return nil
+		isAdded, err = insertTaps(ctx, q, tabID, id, tileID, userIDs, most)
+		return err
 	})
 	return isAdded, err
 }
 
-// Untap takes back the last one of the tile for each person. Repeating a request changes nothing.
+// Untap takes back the last one of the tile for each person, or takes them off a shared plate. Repeating a request changes nothing.
 func (r *TabRepository) Untap(ctx context.Context, tabID, id, tileID string, userIDs []string) error {
 	return r.db.WithTx(ctx, func(q database.Querier) error {
 		// One at a time, so that a repeated request sees what the first one did.
@@ -161,8 +193,11 @@ func (r *TabRepository) Untap(ctx context.Context, tabID, id, tileID string, use
 		_, err := q.Exec(ctx, `
 			UPDATE tab_taps t SET removed_by = $2::varchar || ':' || t.user_id, removed_at = NOW()
 			WHERE t.id IN (
-				SELECT DISTINCT ON (user_id) id FROM tab_taps
-				WHERE tab_id = $1 AND tile_id = $3 AND user_id = ANY($4) AND removed_by IS NULL ORDER BY user_id, created_at DESC
+				SELECT id FROM (
+					SELECT p.id, s.is_shared, ROW_NUMBER() OVER (PARTITION BY p.user_id ORDER BY p.created_at DESC, p.id) AS n
+					FROM tab_taps p JOIN tab_tiles s ON s.id = p.tile_id
+					WHERE p.tab_id = $1 AND p.tile_id = $3 AND p.user_id = ANY($4) AND p.removed_by IS NULL
+				) x WHERE n = 1 OR is_shared
 			) AND NOT EXISTS (SELECT 1 FROM tab_taps d WHERE d.tab_id = $1 AND d.removed_by = $2::varchar || ':' || t.user_id)`, tabID, id, tileID, userIDs)
 		if err != nil {
 			return fmt.Errorf("removing taps: %w", err)

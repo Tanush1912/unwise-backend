@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"unwise-backend/database"
 	apperrors "unwise-backend/errors"
@@ -21,8 +22,8 @@ type GroupService interface {
 	GetByID(ctx context.Context, groupID, userID string) (*models.Group, error)
 	GetByUserID(ctx context.Context, userID string) ([]models.Group, error)
 	GetDetailedByUserID(ctx context.Context, userID string) ([]models.Group, error)
-	Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error)
-	Update(ctx context.Context, groupID, userID string, name string) (*models.Group, error)
+	Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails, guests []string) (*models.Group, error)
+	Update(ctx context.Context, groupID, userID string, name string, groupType models.GroupType) (*models.Group, error)
 	UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error)
 	UpdateDefaultCurrency(ctx context.Context, groupID, userID, currency string) (*models.Group, error)
 	SetDefaultSplit(ctx context.Context, groupID, userID string, split *models.DefaultSplit) error
@@ -32,7 +33,7 @@ type GroupService interface {
 	AddPlaceholderMember(ctx context.Context, groupID, userID, name string) error
 	RemoveMember(ctx context.Context, groupID, userID, memberToRemoveID string) error
 	GetTransactions(ctx context.Context, groupID, userID string) ([]models.Transaction, error)
-	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool) ([]models.Expense, error)
+	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool, payerNet *float64) ([]models.Expense, error)
 	GetBalancesEdgeList(ctx context.Context, groupID, userID, convertTo string) (*models.GroupBalancesEdgeResponse, error)
 }
 
@@ -107,8 +108,9 @@ func (s *groupService) GetDetailedByUserID(ctx context.Context, userID string) (
 	return groups, nil
 }
 
-func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, members []string) (*models.Group, error) {
-	if groupType == "" {
+func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, members, guests []string) (*models.Group, error) {
+	isPicked := groupType != ""
+	if !isPicked {
 		groupType = models.GroupTypeOther
 	}
 
@@ -123,6 +125,7 @@ func (s *groupService) Create(ctx context.Context, userID string, name string, g
 		ID:              uuid.New().String(),
 		Name:            name,
 		Type:            groupType,
+		IsTypePicked:    isPicked,
 		DefaultCurrency: currency,
 	}
 
@@ -148,6 +151,14 @@ func (s *groupService) Create(ctx context.Context, userID string, name string, g
 				}
 			}
 		}
+		for _, name := range guests {
+			if name = strings.TrimSpace(name); name == "" || utf8.RuneCountInString(name) > maxGuestName {
+				return apperrors.InvalidRequest("A guest needs a short name.")
+			}
+			if err := s.addGuest(ctx, txUserRepo, txRepo, group.ID, name); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 
@@ -158,25 +169,21 @@ func (s *groupService) Create(ctx context.Context, userID string, name string, g
 	return s.groupRepo.GetByID(ctx, group.ID)
 }
 
-func (s *groupService) Update(ctx context.Context, groupID, userID string, name string) (*models.Group, error) {
+// Update changes what is given, a name or a type.
+func (s *groupService) Update(ctx context.Context, groupID, userID string, name string, groupType models.GroupType) (*models.Group, error) {
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
 		return nil, err
 	}
-
-	group, err := s.groupRepo.GetByID(ctx, groupID)
-	if err != nil {
-		if apperrors.IsNotFoundError(err) {
-			return nil, apperrors.GroupNotFound()
-		}
-		return nil, apperrors.DatabaseError("getting group", err)
-	}
-
-	group.Name = name
-	if err := s.groupRepo.Update(ctx, group); err != nil {
+	if err := s.groupRepo.Update(ctx, groupID, name, groupType); err != nil {
 		return nil, apperrors.DatabaseError("updating group", err)
 	}
-
-	return s.groupRepo.GetByID(ctx, groupID)
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if apperrors.IsNotFoundError(err) {
+		return nil, apperrors.GroupNotFound()
+	} else if err != nil {
+		return nil, apperrors.DatabaseError("getting group", err)
+	}
+	return group, nil
 }
 
 func (s *groupService) UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error) {
@@ -336,27 +343,23 @@ func (s *groupService) AddPlaceholderMember(ctx context.Context, groupID, userID
 		return err
 	}
 
-	newUserID := uuid.New().String()
-	user := &models.User{
-		ID:            newUserID,
-		Name:          name,
-		Email:         "",
-		IsPlaceholder: true,
-	}
-
 	return s.db.WithTx(ctx, func(q database.Querier) error {
-		txUserRepo := s.userRepo.WithTx(q)
-		txGroupRepo := s.groupRepo.WithTx(q)
-
-		if err := txUserRepo.Create(ctx, user); err != nil {
-			return apperrors.DatabaseError("creating placeholder user", err)
-		}
-
-		if err := txGroupRepo.AddMember(ctx, groupID, newUserID); err != nil {
-			return apperrors.DatabaseError("adding placeholder member", err)
-		}
-		return nil
+		return s.addGuest(ctx, s.userRepo.WithTx(q), s.groupRepo.WithTx(q), groupID, name)
 	})
+}
+
+const maxGuestName = 50
+
+// addGuest adds someone without an account, who can join as themselves later.
+func (s *groupService) addGuest(ctx context.Context, users repository.UserRepository, groups repository.GroupRepository, groupID, name string) error {
+	guest := &models.User{ID: uuid.NewString(), Name: name, IsPlaceholder: true}
+	if err := users.Create(ctx, guest); err != nil {
+		return apperrors.DatabaseError("creating guest", err)
+	}
+	if err := groups.AddMember(ctx, groupID, guest.ID); err != nil {
+		return apperrors.DatabaseError("adding guest", err)
+	}
+	return nil
 }
 
 func (s *groupService) RemoveMember(ctx context.Context, groupID, userID, memberToRemoveID string) error {
@@ -593,10 +596,27 @@ func (s *groupService) getUserWithCache(ctx context.Context, userID string, cach
 	return user, nil
 }
 
+// netIn is what someone is owed in one currency, or owes when it is below zero.
+func netIn(debts []models.Settlement, userID, currency string) float64 {
+	net := 0.0
+	for _, debt := range debts {
+		if debt.Currency != currency {
+			continue
+		}
+		if debt.ToUserID == userID {
+			net += debt.Amount
+		} else if debt.FromUserID == userID {
+			net -= debt.Amount
+		}
+	}
+	return net
+}
+
 // CreateSettlements records payments between members. They are saved together, so a debt
 // spread over several currencies is never left half settled. With mustBeOwed, each one has to
 // match a current debt, so settling the same debt from two phones cannot reverse it.
-func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool) ([]models.Expense, error) {
+// With payerNet, the payer's balance has to be what the person who typed the payment saw.
+func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool, payerNet *float64) ([]models.Expense, error) {
 	if err := s.requireMembership(ctx, groupID, requesterID); err != nil {
 		return nil, err
 	}
@@ -632,7 +652,8 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		}
 		// The database would store half a cent as a whole one, after the check against the debt.
 		cents := math.Round(payment.Amount * RoundingFactor)
-		if cents < 1 || math.Abs(payment.Amount*RoundingFactor-cents) > 1e-4 {
+		// Above ten billion, multiplying is less exact than that, so an exact amount always counts.
+		if cents < 1 || math.Abs(payment.Amount*RoundingFactor-cents) > 1e-4 && cents/RoundingFactor != payment.Amount {
 			return nil, apperrors.InvalidRequest("Amounts can have two decimals.")
 		}
 		currency, err := resolveCurrency(ctx, s.groupRepo, groupID, payment.Currency)
@@ -664,7 +685,22 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		if err := groupRepo.Lock(ctx, groupID); err != nil {
 			return apperrors.DatabaseError("locking group", err)
 		}
+		var debts []models.Settlement
+		var couples couples
+		if mustBeOwed || payerNet != nil {
+			balances, err := txRepo.GetGroupMemberBalances(ctx, groupID)
+			if err != nil {
+				return apperrors.DatabaseError("getting group member balances", err)
+			}
+			if couples, err = loadCouples(ctx, groupRepo, groupID); err != nil {
+				return err
+			}
+			debts = settlementsFor(couples.combine(balances, requesterID))
+		}
 		if !mustBeOwed {
+			if payerNet != nil && math.Abs(netIn(debts, couples.standIn(payments[0].FromUserID, requesterID), expenses[0].Currency)-*payerNet) > BalanceThreshold {
+				return apperrors.DebtsChanged()
+			}
 			// Someone can have joined as one of these people since the check above.
 			for _, payment := range payments {
 				for _, id := range []string{payment.FromUserID, payment.ToUserID} {
@@ -676,15 +712,6 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 				}
 			}
 		} else {
-			balances, err := txRepo.GetGroupMemberBalances(ctx, groupID)
-			if err != nil {
-				return apperrors.DatabaseError("getting group member balances", err)
-			}
-			couples, err := loadCouples(ctx, groupRepo, groupID)
-			if err != nil {
-				return err
-			}
-			debts := settlementsFor(couples.combine(balances, requesterID))
 			// Either of a couple can pay, or be paid, for both.
 			isSame := func(a, b string) bool { return couples.standIn(a, requesterID) == couples.standIn(b, requesterID) }
 			for _, e := range expenses {

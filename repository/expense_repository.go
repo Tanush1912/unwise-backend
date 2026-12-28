@@ -1,12 +1,14 @@
 package repository
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
 	"math"
 	"strings"
 	"time"
+	"unicode"
 
 	"unwise-backend/database"
 	"unwise-backend/models"
@@ -25,7 +27,7 @@ type ExpenseRepository interface {
 	IsOpenSuggestion(ctx context.Context, id string) (bool, error)
 	GetChosenCategory(ctx context.Context, id string) (string, error)
 	ChooseCategory(ctx context.Context, id, category string) error
-	CloseTab(ctx context.Context, id, groupID string) (version int, err error)
+	CloseTab(ctx context.Context, id, groupID string) (version int, hasShared bool, err error)
 	Update(ctx context.Context, expense *models.Expense) (bool, error)
 	GetExplanation(ctx context.Context, id, key string) (string, error)
 	UpdateExplanation(ctx context.Context, id, explanation, key string) error
@@ -226,17 +228,18 @@ func (r *expenseRepository) IsOpenSuggestion(ctx context.Context, id string) (is
 }
 
 // CloseTab closes the tab that an expense is made from, if it is one, and returns its version. Locking it first keeps out taps that arrive at the same moment.
-func (r *expenseRepository) CloseTab(ctx context.Context, id, groupID string) (version int, err error) {
+func (r *expenseRepository) CloseTab(ctx context.Context, id, groupID string) (version int, hasShared bool, err error) {
 	if _, err := r.getQuerier().Exec(ctx, `SELECT 1 FROM tabs WHERE id = $1 AND group_id = $2 FOR UPDATE`, id, groupID); err != nil {
-		return 0, fmt.Errorf("locking tab: %w", err)
+		return 0, false, fmt.Errorf("locking tab: %w", err)
 	}
 	if _, err := r.getQuerier().Exec(ctx, `UPDATE tabs SET closed_at = NOW() WHERE id = $1 AND group_id = $2 AND closed_at IS NULL`, id, groupID); err != nil {
-		return 0, fmt.Errorf("closing tab: %w", err)
+		return 0, false, fmt.Errorf("closing tab: %w", err)
 	}
-	if err := r.getQuerier().QueryRow(ctx, tabVersion, id).Scan(&version); err != nil {
-		return 0, fmt.Errorf("getting tab version: %w", err)
+	if err := r.getQuerier().QueryRow(ctx, `SELECT (`+tabVersion+`), EXISTS (
+		SELECT 1 FROM tab_tiles t JOIN tab_taps p ON p.tile_id = t.id WHERE t.tab_id = $1 AND t.is_shared AND p.removed_by IS NULL)`, id).Scan(&version, &hasShared); err != nil {
+		return 0, false, fmt.Errorf("getting tab version: %w", err)
 	}
-	return version, nil
+	return version, hasShared, nil
 }
 
 func (r *expenseRepository) Create(ctx context.Context, expense *models.Expense) error {
@@ -678,9 +681,18 @@ func (r *expenseRepository) GetRecentTransactionsForUser(ctx context.Context, us
 	return expenses, nil
 }
 
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// amountPattern finds amounts the way the app shows them, like "£1,240.50" for 1240.50.
+func amountPattern(text string) string {
+	amount := strings.NewReplacer(",", "", " ", "").Replace(text)
+	amount = strings.TrimFunc(amount, func(r rune) bool { return unicode.Is(unicode.Sc, r) })
+	return "%" + likeEscaper.Replace(cmp.Or(amount, text)) + "%"
+}
+
 // Search looks at names, receipt items, payers and amounts in every group the user is in.
 func (r *expenseRepository) Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error) {
-	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text) + "%"
+	pattern := "%" + likeEscaper.Replace(text) + "%"
 	rows, err := r.getQuerier().Query(ctx, `
 		SELECT e.id, e.group_id, g.name, e.description, e.total_amount, e.currency, e.date_only::TEXT,
 		       COALESCE((SELECT string_agg(u.name, ' and ' ORDER BY u.name) FROM expense_payers p JOIN users u ON u.id = p.user_id WHERE p.expense_id = e.id), ''),
@@ -689,11 +701,11 @@ func (r *expenseRepository) Search(ctx context.Context, userID, text string, lim
 		JOIN group_members m ON m.group_id = e.group_id AND m.user_id = $1
 		JOIN groups g ON g.id = e.group_id
 		WHERE e.description ILIKE $2
-		   OR e.total_amount::TEXT LIKE REPLACE($2, ',', '')
+		   OR e.total_amount::TEXT LIKE $4
 		   OR EXISTS (SELECT 1 FROM receipt_items i WHERE i.expense_id = e.id AND i.name ILIKE $2)
 		   OR EXISTS (SELECT 1 FROM expense_payers p JOIN users u ON u.id = p.user_id WHERE p.expense_id = e.id AND u.name ILIKE $2)
 		ORDER BY (e.description ILIKE $2) DESC, e.transaction_timestamp DESC
-		LIMIT $3`, userID, pattern, limit)
+		LIMIT $3`, userID, pattern, limit, amountPattern(text))
 	if err != nil {
 		return nil, fmt.Errorf("searching expenses: %w", err)
 	}
