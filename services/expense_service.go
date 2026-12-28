@@ -191,12 +191,16 @@ func (s *expenseService) insert(ctx context.Context, q database.Querier, userID 
 		return err
 	}
 	// Together with the expense, so a tab can never stay open after it has been paid.
-	version, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
+	version, hasShared, err := txRepo.CloseTab(ctx, expense.ID, expense.GroupID)
 	if err != nil {
 		return apperrors.DatabaseError("closing tab", err)
 	}
 	if expense.TabVersion != nil && *expense.TabVersion != version {
 		return apperrors.TabChanged()
+	}
+	// An app from before shared plates counts one for each person, and would charge for all of them.
+	if hasShared && !expense.KnowsSharedPlates && action == "added" {
+		return apperrors.InvalidRequest("Something on this tab is shared. Close Unwise and open it again to split it right.")
 	}
 	if err := txRepo.Create(ctx, expense); err != nil {
 		return apperrors.DatabaseError("creating expense", err)

@@ -321,6 +321,8 @@ type SettleUpRequest struct {
 	// Settles debts exactly as shown on screen, together. Used instead of the fields above,
 	// which record a payment of any size.
 	Payments []models.Settlement `json:"payments"`
+	// What the payer was owed (or owed, below zero) on the screen where this was typed.
+	PayerNet *float64 `json:"payer_net"`
 }
 
 func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
@@ -346,7 +348,7 @@ func (h *Handlers) SettleUp(w http.ResponseWriter, r *http.Request) {
 		payments = []models.Settlement{{FromUserID: req.PayerID, ToUserID: req.ReceiverID, Amount: req.Amount, Currency: req.Currency}}
 	}
 
-	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments, len(req.Payments) > 0)
+	expenses, err := h.groupService.CreateSettlements(r.Context(), groupID, userID, payments, len(req.Payments) > 0, req.PayerNet)
 	if err != nil {
 		handleError(w, err)
 		return

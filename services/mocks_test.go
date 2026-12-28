@@ -47,8 +47,8 @@ func (m *mockExpenseRepo) IsOpenSuggestion(ctx context.Context, id string) (bool
 func (m *mockExpenseRepo) IsIDTaken(ctx context.Context, id, groupID string) (bool, error) {
 	return false, nil
 }
-func (m *mockExpenseRepo) CloseTab(ctx context.Context, id, groupID string) (int, error) {
-	return 0, nil
+func (m *mockExpenseRepo) CloseTab(ctx context.Context, id, groupID string) (int, bool, error) {
+	return 0, false, nil
 }
 func (m *mockExpenseRepo) Update(ctx context.Context, expense *models.Expense) (bool, error) {
 	return true, nil

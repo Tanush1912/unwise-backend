@@ -131,6 +131,8 @@ type Expense struct {
 	RecurringID *string `json:"recurring_id,omitempty"`
 	// TabVersion is which version of the live tab this expense was made from.
 	TabVersion *int `json:"-"`
+	// KnowsSharedPlates is set by apps that count a shared plate once.
+	KnowsSharedPlates bool `json:"-"`
 }
 
 // ExpenseVersion is a whole bill at one moment. Lists of people are lists and not maps, because
@@ -256,7 +258,7 @@ type Transaction struct {
 	PaidByUser      *User   `json:"paid_by_user,omitempty"`
 	Type            string  `json:"type,omitempty"`
 	UserShare       float64 `json:"user_share,omitempty"`
-	UserNetAmount   float64 `json:"user_net_amount,omitempty"`
+	UserNetAmount   float64 `json:"user_net_amount"`
 	UserIsOwed      bool    `json:"user_is_owed,omitempty"`
 	UserIsLent      bool    `json:"user_is_lent,omitempty"`
 	UserIsPayer     bool    `json:"user_is_payer,omitempty"`
@@ -417,6 +419,8 @@ type DashboardActivity struct {
 	// UserNet is what the bill changed for this person: positive when they are owed.
 	UserNet float64 `json:"user_net"`
 	PaidBy  string  `json:"paid_by"`
+	// IsInvolved is also true for a bill that changed nothing, like one that someone paid just for themselves.
+	IsInvolved bool `json:"is_involved"`
 }
 type Friend struct {
 	UserID    string    `json:"user_id" db:"user_id"`

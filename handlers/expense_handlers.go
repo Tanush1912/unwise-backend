@@ -39,7 +39,8 @@ type CreateExpenseRequest struct {
 	Adjustments     []models.Adjustment        `json:"adjustments,omitempty"`
 	Date            *time.Time                 `json:"date,omitempty"`
 	// Leave it out to save the expense even if the live tab has changed.
-	TabVersion *int `json:"tab_version,omitempty"`
+	TabVersion        *int `json:"tab_version,omitempty"`
+	KnowsSharedPlates bool `json:"knows_shared_plates,omitempty"`
 }
 
 type ReceiptItemRequest struct {
@@ -161,21 +162,22 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 	}
 
 	expense := &models.Expense{
-		ID:              req.ID,
-		GroupID:         req.GroupID,
-		TotalAmount:     req.TotalAmount,
-		Currency:        req.Currency,
-		Description:     req.Description,
-		ReceiptImageURL: req.ReceiptImageURL,
-		Type:            req.Type,
-		Tax:             req.Tax,
-		CGST:            req.CGST,
-		SGST:            req.SGST,
-		ServiceCharge:   req.ServiceCharge,
-		Adjustments:     req.Adjustments,
-		Payers:          req.Payers,
-		PaidByUserID:    req.PaidByUserID,
-		TabVersion:      req.TabVersion,
+		ID:                req.ID,
+		GroupID:           req.GroupID,
+		TotalAmount:       req.TotalAmount,
+		Currency:          req.Currency,
+		Description:       req.Description,
+		ReceiptImageURL:   req.ReceiptImageURL,
+		Type:              req.Type,
+		Tax:               req.Tax,
+		CGST:              req.CGST,
+		SGST:              req.SGST,
+		ServiceCharge:     req.ServiceCharge,
+		Adjustments:       req.Adjustments,
+		Payers:            req.Payers,
+		PaidByUserID:      req.PaidByUserID,
+		TabVersion:        req.TabVersion,
+		KnowsSharedPlates: req.KnowsSharedPlates,
 	}
 
 	if req.Date != nil {

@@ -102,7 +102,7 @@ func publicName(name string) string {
 }
 
 // sharedNames is all that a link shows when the group hides its bills: who can be joined as.
-func (s *LinkService) sharedNames(ctx context.Context, group *models.Group) (*models.SharedGroup, error) {
+func sharedNames(group *models.Group) *models.SharedGroup {
 	shared := &models.SharedGroup{
 		ID: group.ID, Name: group.Name, AvatarURL: group.AvatarURL, Currency: group.DefaultCurrency, HidesBills: true,
 		Members: []models.SharedMember{}, Debts: []models.DebtEdge{}, Bills: []models.SharedBill{}, Suggestions: []models.Suggestion{}, Couples: [][]string{},
@@ -112,11 +112,7 @@ func (s *LinkService) sharedNames(ctx context.Context, group *models.Group) (*mo
 			shared.Members = append(shared.Members, models.SharedMember{ID: member.ID, Name: publicName(member.Name), AvatarURL: member.AvatarURL, IsGuest: true})
 		}
 	}
-	var err error
-	if shared.HasOpenTab, err = s.linkRepo.HasOpenTab(ctx, group.ID); err != nil {
-		return nil, apperrors.DatabaseError("checking for an open tab", err)
-	}
-	return shared, nil
+	return shared
 }
 
 // SharedGroup is shown to people who are not signed in.
@@ -132,7 +128,7 @@ func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.Sha
 	if hides, err := s.HidesBills(ctx, groupID); err != nil {
 		return nil, err
 	} else if hides {
-		return s.sharedNames(ctx, group)
+		return sharedNames(group), nil
 	}
 	balances, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
 	if err != nil {

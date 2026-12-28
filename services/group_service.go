@@ -33,7 +33,7 @@ type GroupService interface {
 	AddPlaceholderMember(ctx context.Context, groupID, userID, name string) error
 	RemoveMember(ctx context.Context, groupID, userID, memberToRemoveID string) error
 	GetTransactions(ctx context.Context, groupID, userID string) ([]models.Transaction, error)
-	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool) ([]models.Expense, error)
+	CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool, payerNet *float64) ([]models.Expense, error)
 	GetBalancesEdgeList(ctx context.Context, groupID, userID, convertTo string) (*models.GroupBalancesEdgeResponse, error)
 }
 
@@ -596,10 +596,27 @@ func (s *groupService) getUserWithCache(ctx context.Context, userID string, cach
 	return user, nil
 }
 
+// netIn is what someone is owed in one currency, or owes when it is below zero.
+func netIn(debts []models.Settlement, userID, currency string) float64 {
+	net := 0.0
+	for _, debt := range debts {
+		if debt.Currency != currency {
+			continue
+		}
+		if debt.ToUserID == userID {
+			net += debt.Amount
+		} else if debt.FromUserID == userID {
+			net -= debt.Amount
+		}
+	}
+	return net
+}
+
 // CreateSettlements records payments between members. They are saved together, so a debt
 // spread over several currencies is never left half settled. With mustBeOwed, each one has to
 // match a current debt, so settling the same debt from two phones cannot reverse it.
-func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool) ([]models.Expense, error) {
+// With payerNet, the payer's balance has to be what the person who typed the payment saw.
+func (s *groupService) CreateSettlements(ctx context.Context, groupID, requesterID string, payments []models.Settlement, mustBeOwed bool, payerNet *float64) ([]models.Expense, error) {
 	if err := s.requireMembership(ctx, groupID, requesterID); err != nil {
 		return nil, err
 	}
@@ -667,7 +684,22 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 		if err := groupRepo.Lock(ctx, groupID); err != nil {
 			return apperrors.DatabaseError("locking group", err)
 		}
+		var debts []models.Settlement
+		var couples couples
+		if mustBeOwed || payerNet != nil {
+			balances, err := txRepo.GetGroupMemberBalances(ctx, groupID)
+			if err != nil {
+				return apperrors.DatabaseError("getting group member balances", err)
+			}
+			if couples, err = loadCouples(ctx, groupRepo, groupID); err != nil {
+				return err
+			}
+			debts = settlementsFor(couples.combine(balances, requesterID))
+		}
 		if !mustBeOwed {
+			if payerNet != nil && math.Abs(netIn(debts, couples.standIn(payments[0].FromUserID, requesterID), expenses[0].Currency)-*payerNet) > BalanceThreshold {
+				return apperrors.DebtsChanged()
+			}
 			// Someone can have joined as one of these people since the check above.
 			for _, payment := range payments {
 				for _, id := range []string{payment.FromUserID, payment.ToUserID} {
@@ -679,15 +711,6 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 				}
 			}
 		} else {
-			balances, err := txRepo.GetGroupMemberBalances(ctx, groupID)
-			if err != nil {
-				return apperrors.DatabaseError("getting group member balances", err)
-			}
-			couples, err := loadCouples(ctx, groupRepo, groupID)
-			if err != nil {
-				return err
-			}
-			debts := settlementsFor(couples.combine(balances, requesterID))
 			// Either of a couple can pay, or be paid, for both.
 			isSame := func(a, b string) bool { return couples.standIn(a, requesterID) == couples.standIn(b, requesterID) }
 			for _, e := range expenses {

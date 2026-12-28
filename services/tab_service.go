@@ -55,7 +55,17 @@ func (s *TabService) GroupForMember(ctx context.Context, groupID, userID string)
 }
 
 func (s *TabService) GroupForCode(ctx context.Context, code string) (string, error) {
-	return s.links.groupByCode(ctx, code)
+	groupID, err := s.links.groupByCode(ctx, code)
+	if err != nil {
+		return "", err
+	}
+	// A tab shows everyone's name and what they had.
+	if hides, err := s.links.HidesBills(ctx, groupID); err != nil {
+		return "", err
+	} else if hides {
+		return "", apperrors.InvalidRequest("Join the group to use its live tab.")
+	}
+	return groupID, nil
 }
 
 // Open returns the group's open tab, after starting one if needed.
@@ -113,8 +123,8 @@ func (s *TabService) openID(ctx context.Context, groupID string) (string, error)
 	return id, nil
 }
 
-// AddTile returns the ID, so that whoever adds something can have it at once.
-func (s *TabService) AddTile(ctx context.Context, groupID string, tile models.TabTile) (string, error) {
+// AddTile also orders one for each of the given people.
+func (s *TabService) AddTile(ctx context.Context, groupID string, tile models.TabTile, userIDs []string) (string, error) {
 	tabID, err := s.openID(ctx, groupID)
 	if err != nil {
 		return "", err
@@ -130,8 +140,17 @@ func (s *TabService) AddTile(ctx context.Context, groupID string, tile models.Ta
 	if kind != tileDrink {
 		kind = tileFood
 	}
+	// The app sends its own ID, so that trying again never adds it twice.
 	id := uuid.NewString()
-	added, err := s.tabRepo.AddTile(ctx, tabID, models.TabTile{ID: id, Name: name, Emoji: emoji, Kind: kind, IsShared: tile.IsShared}, maxTiles)
+	if sent, err := uuid.Parse(tile.ID); err == nil {
+		id = sent.String()
+	}
+	if len(userIDs) > 0 {
+		if userIDs, err = s.people(ctx, groupID, userIDs); err != nil {
+			return "", err
+		}
+	}
+	added, err := s.tabRepo.AddTile(ctx, tabID, models.TabTile{ID: id, Name: name, Emoji: emoji, Kind: kind, IsShared: tile.IsShared}, userIDs, maxTiles, maxTaps)
 	if err != nil {
 		return "", apperrors.DatabaseError("adding tile", err)
 	}

@@ -131,6 +131,8 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 			Day:             expense.Date,
 			UserNet:         netOf(userID, payers, splits),
 			PaidBy:          paidBy(userID, payers, names),
+			IsInvolved: slices.ContainsFunc(payers, func(p models.ExpensePayer) bool { return p.UserID == userID }) ||
+				slices.ContainsFunc(splits, func(s models.ExpenseSplit) bool { return s.UserID == userID && s.Amount != 0 }),
 		})
 	}
 
