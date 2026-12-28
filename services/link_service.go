@@ -53,6 +53,24 @@ func (s *LinkService) GroupCode(ctx context.Context, groupID, userID string, res
 	return code, nil
 }
 
+func (s *LinkService) HidesBills(ctx context.Context, groupID string) (bool, error) {
+	hides, err := s.linkRepo.HidesBills(ctx, groupID)
+	if err != nil {
+		return false, apperrors.DatabaseError("getting link setting", err)
+	}
+	return hides, nil
+}
+
+func (s *LinkService) SetHidesBills(ctx context.Context, groupID, userID string, hides bool) error {
+	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
+		return err
+	}
+	if err := s.linkRepo.SetHidesBills(ctx, groupID, hides); err != nil {
+		return apperrors.DatabaseError("saving link setting", err)
+	}
+	return nil
+}
+
 func (s *LinkService) FriendCode(ctx context.Context, userID string, reset bool) (string, error) {
 	code, err := s.linkRepo.FriendCode(ctx, userID, newLinkCode(), reset)
 	if err != nil {
@@ -83,6 +101,24 @@ func publicName(name string) string {
 	return name
 }
 
+// sharedNames is all that a link shows when the group hides its bills: who can be joined as.
+func (s *LinkService) sharedNames(ctx context.Context, group *models.Group) (*models.SharedGroup, error) {
+	shared := &models.SharedGroup{
+		ID: group.ID, Name: group.Name, AvatarURL: group.AvatarURL, Currency: group.DefaultCurrency, HidesBills: true,
+		Members: []models.SharedMember{}, Debts: []models.DebtEdge{}, Bills: []models.SharedBill{}, Suggestions: []models.Suggestion{}, Couples: [][]string{},
+	}
+	for _, member := range group.Members {
+		if member.IsPlaceholder {
+			shared.Members = append(shared.Members, models.SharedMember{ID: member.ID, Name: publicName(member.Name), AvatarURL: member.AvatarURL, IsGuest: true})
+		}
+	}
+	var err error
+	if shared.HasOpenTab, err = s.linkRepo.HasOpenTab(ctx, group.ID); err != nil {
+		return nil, apperrors.DatabaseError("checking for an open tab", err)
+	}
+	return shared, nil
+}
+
 // SharedGroup is shown to people who are not signed in.
 func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.SharedGroup, error) {
 	groupID, err := s.groupByCode(ctx, code)
@@ -92,6 +128,11 @@ func (s *LinkService) SharedGroup(ctx context.Context, code string) (*models.Sha
 	group, err := s.groupRepo.GetByID(ctx, groupID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting group", err)
+	}
+	if hides, err := s.HidesBills(ctx, groupID); err != nil {
+		return nil, err
+	} else if hides {
+		return s.sharedNames(ctx, group)
 	}
 	balances, err := s.expenseRepo.GetGroupMemberBalances(ctx, groupID)
 	if err != nil {
@@ -245,6 +286,11 @@ func (s *LinkService) Claim(ctx context.Context, code string, claim models.ItemC
 	groupID, err := s.groupByCode(ctx, code)
 	if err != nil {
 		return err
+	}
+	if hides, err := s.HidesBills(ctx, groupID); err != nil {
+		return err
+	} else if hides {
+		return apperrors.ExpenseNotFound()
 	}
 	members, err := s.groupRepo.GetMembers(ctx, groupID)
 	if err != nil {

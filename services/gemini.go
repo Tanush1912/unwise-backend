@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"google.golang.org/genai"
@@ -29,18 +30,24 @@ func NewGemini(apiKey string) (*Gemini, error) {
 	return &Gemini{client: client}, nil
 }
 
-// generate asks for JSON and decodes it into result.
+// generate asks for JSON and decodes it into result. Now and then the answer is something else, mostly for a
+// recording without words, and then it asks once more.
 func (g *Gemini) generate(ctx context.Context, model string, result any, parts ...*genai.Part) error {
-	resp, err := g.client.Models.GenerateContent(ctx, model, []*genai.Content{{Role: genai.RoleUser, Parts: parts}}, &genai.GenerateContentConfig{
-		ResponseMIMEType: "application/json",
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
-	})
-	if err != nil {
-		return fmt.Errorf("generating content: %w", err)
+	var problem error
+	for range 2 {
+		resp, err := g.client.Models.GenerateContent(ctx, model, []*genai.Content{{Role: genai.RoleUser, Parts: parts}}, &genai.GenerateContentConfig{
+			ResponseMIMEType: "application/json",
+			ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
+		})
+		if err != nil {
+			return fmt.Errorf("generating content: %w", err)
+		}
+		// Text skips the model's thoughts and is empty when nothing was returned.
+		if problem = json.Unmarshal([]byte(resp.Text()), result); problem == nil {
+			return nil
+		}
 	}
-	// Text skips the model's thoughts and is empty when nothing was returned.
-	if err := json.Unmarshal([]byte(resp.Text()), result); err != nil {
-		return fmt.Errorf("parsing gemini response: %w", err)
-	}
-	return nil
+	return fmt.Errorf("%w: %w", errNotJSON, problem)
 }
+
+var errNotJSON = errors.New("parsing gemini response")

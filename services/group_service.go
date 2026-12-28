@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"unwise-backend/database"
 	apperrors "unwise-backend/errors"
@@ -21,7 +22,7 @@ type GroupService interface {
 	GetByID(ctx context.Context, groupID, userID string) (*models.Group, error)
 	GetByUserID(ctx context.Context, userID string) ([]models.Group, error)
 	GetDetailedByUserID(ctx context.Context, userID string) ([]models.Group, error)
-	Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error)
+	Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails, guests []string) (*models.Group, error)
 	Update(ctx context.Context, groupID, userID string, name string, groupType models.GroupType) (*models.Group, error)
 	UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error)
 	UpdateDefaultCurrency(ctx context.Context, groupID, userID, currency string) (*models.Group, error)
@@ -107,7 +108,7 @@ func (s *groupService) GetDetailedByUserID(ctx context.Context, userID string) (
 	return groups, nil
 }
 
-func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, members []string) (*models.Group, error) {
+func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, members, guests []string) (*models.Group, error) {
 	isPicked := groupType != ""
 	if !isPicked {
 		groupType = models.GroupTypeOther
@@ -148,6 +149,14 @@ func (s *groupService) Create(ctx context.Context, userID string, name string, g
 				if err := txRepo.AddMember(ctx, group.ID, user.ID); err != nil {
 					return apperrors.DatabaseError("adding member to group", err)
 				}
+			}
+		}
+		for _, name := range guests {
+			if name = strings.TrimSpace(name); name == "" || utf8.RuneCountInString(name) > maxGuestName {
+				return apperrors.InvalidRequest("A guest needs a short name.")
+			}
+			if err := s.addGuest(ctx, txUserRepo, txRepo, group.ID, name); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -334,27 +343,23 @@ func (s *groupService) AddPlaceholderMember(ctx context.Context, groupID, userID
 		return err
 	}
 
-	newUserID := uuid.New().String()
-	user := &models.User{
-		ID:            newUserID,
-		Name:          name,
-		Email:         "",
-		IsPlaceholder: true,
-	}
-
 	return s.db.WithTx(ctx, func(q database.Querier) error {
-		txUserRepo := s.userRepo.WithTx(q)
-		txGroupRepo := s.groupRepo.WithTx(q)
-
-		if err := txUserRepo.Create(ctx, user); err != nil {
-			return apperrors.DatabaseError("creating placeholder user", err)
-		}
-
-		if err := txGroupRepo.AddMember(ctx, groupID, newUserID); err != nil {
-			return apperrors.DatabaseError("adding placeholder member", err)
-		}
-		return nil
+		return s.addGuest(ctx, s.userRepo.WithTx(q), s.groupRepo.WithTx(q), groupID, name)
 	})
+}
+
+const maxGuestName = 50
+
+// addGuest adds someone without an account, who can join as themselves later.
+func (s *groupService) addGuest(ctx context.Context, users repository.UserRepository, groups repository.GroupRepository, groupID, name string) error {
+	guest := &models.User{ID: uuid.NewString(), Name: name, IsPlaceholder: true}
+	if err := users.Create(ctx, guest); err != nil {
+		return apperrors.DatabaseError("creating guest", err)
+	}
+	if err := groups.AddMember(ctx, groupID, guest.ID); err != nil {
+		return apperrors.DatabaseError("adding guest", err)
+	}
+	return nil
 }
 
 func (s *groupService) RemoveMember(ctx context.Context, groupID, userID, memberToRemoveID string) error {

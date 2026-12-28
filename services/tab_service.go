@@ -113,14 +113,15 @@ func (s *TabService) openID(ctx context.Context, groupID string) (string, error)
 	return id, nil
 }
 
-func (s *TabService) AddTile(ctx context.Context, groupID, name, emoji, kind string) error {
+// AddTile returns the ID, so that whoever adds something can have it at once.
+func (s *TabService) AddTile(ctx context.Context, groupID string, tile models.TabTile) (string, error) {
 	tabID, err := s.openID(ctx, groupID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	name = strings.TrimSpace(name)
+	name, emoji, kind := strings.TrimSpace(tile.Name), tile.Emoji, tile.Kind
 	if length := utf8.RuneCountInString(name); length == 0 || length > maxTileName {
-		return apperrors.InvalidRequest("Give it a short name.")
+		return "", apperrors.InvalidRequest("Give it a short name.")
 	}
 	// Joined emoji are several characters long.
 	if length := utf8.RuneCountInString(emoji); length == 0 || length > 10 {
@@ -129,14 +130,15 @@ func (s *TabService) AddTile(ctx context.Context, groupID, name, emoji, kind str
 	if kind != tileDrink {
 		kind = tileFood
 	}
-	added, err := s.tabRepo.AddTile(ctx, tabID, models.TabTile{ID: uuid.NewString(), Name: name, Emoji: emoji, Kind: kind}, maxTiles)
+	id := uuid.NewString()
+	added, err := s.tabRepo.AddTile(ctx, tabID, models.TabTile{ID: id, Name: name, Emoji: emoji, Kind: kind, IsShared: tile.IsShared}, maxTiles)
 	if err != nil {
-		return apperrors.DatabaseError("adding tile", err)
+		return "", apperrors.DatabaseError("adding tile", err)
 	}
 	if !added {
-		return apperrors.InvalidRequest("This tab has enough tiles.")
+		return "", apperrors.InvalidRequest("This tab has enough tiles.")
 	}
-	return nil
+	return id, nil
 }
 
 // people checks that everyone is in the group.
@@ -241,10 +243,14 @@ func (s *TabService) Match(ctx context.Context, groupID string, lines []models.R
 	for _, tile := range tab.Tiles {
 		total := 0
 		for _, n := range tile.Counts {
-			total += n
+			if tile.IsShared {
+				total = max(total, n)
+			} else {
+				total += n
+			}
 		}
 		if total > 0 {
-			fmt.Fprintf(&tileList, "%d: %q, tapped %d times\n", len(tiles), tile.Name, total)
+			fmt.Fprintf(&tileList, "%d: %q, ordered %d times\n", len(tiles), tile.Name, total)
 			tiles = append(tiles, tile)
 		}
 	}

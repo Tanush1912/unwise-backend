@@ -412,6 +412,11 @@ type DashboardActivity struct {
 	ReceiptImageURL *string   `json:"receipt_image_url,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	Date            time.Time `json:"date"`
+	// Day is the date as it was written down, whatever the time zone of who is looking.
+	Day string `json:"day"`
+	// UserNet is what the bill changed for this person: positive when they are owed.
+	UserNet float64 `json:"user_net"`
+	PaidBy  string  `json:"paid_by"`
 }
 type Friend struct {
 	UserID    string    `json:"user_id" db:"user_id"`
@@ -549,7 +554,9 @@ type SharedGroup struct {
 	// Suggestions are still waiting for a member to accept them.
 	Suggestions []Suggestion `json:"suggestions"`
 	HasOpenTab  bool         `json:"has_open_tab"`
-	Couples     [][]string   `json:"couples"`
+	// HidesBills means that only joining is possible: there are no bills or balances in here.
+	HidesBills bool       `json:"hides_bills"`
+	Couples    [][]string `json:"couples"`
 }
 
 type SharedMember struct {
@@ -639,6 +646,8 @@ type TabTile struct {
 	Kind string `json:"kind"`
 	// Counts holds how many each person had, by user ID.
 	Counts map[string]int `json:"counts"`
+	// IsShared means that everyone on it shares one plate, so it was ordered as often as whoever had the most.
+	IsShared bool `json:"is_shared"`
 }
 
 type TabTap struct {

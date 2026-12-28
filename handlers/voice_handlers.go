@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
+	"unwise-backend/services"
 
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
@@ -67,6 +69,10 @@ func (h *Handlers) AssignItems(w http.ResponseWriter, r *http.Request) {
 		people[i] = models.UserInfo{ID: member.ID, Name: member.Name}
 	}
 	assignments, err := h.receiptService.AssignItemsFromSpeech(r.Context(), audio, mimeType, items, people, userID)
+	if errors.Is(err, services.ErrNothingHeard) {
+		handleError(w, apperrors.InvalidRequest("I didn't hear anything. Try again a bit closer to the phone."))
+		return
+	}
 	if err != nil {
 		zap.L().Error("Failed to assign items from speech", zap.Error(err))
 		handleError(w, apperrors.AIServiceError(err))

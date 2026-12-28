@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -43,8 +44,11 @@ func TestAssignItemsFromSpeechIgnoresGuessesAndSilence(t *testing.T) {
 		t.Errorf("got %v, want only the dosa for Ben", got)
 	}
 
-	replies = []string{`{"transcript":""}`}
-	if got := assign(); len(got) != 0 {
-		t.Errorf("silence assigned %v", got)
+	// Silence, also when the model answers it with something that is not JSON, twice.
+	for _, silence := range [][]string{{`{"transcript":""}`}, {"- ", "- "}} {
+		replies = silence
+		if _, err := receipts.AssignItemsFromSpeech(context.Background(), []byte("audio"), "audio/webm", []models.ReceiptItemData{{Name: "Dosa"}}, []models.UserInfo{{ID: "asha", Name: "Asha"}}, "asha"); !errors.Is(err, ErrNothingHeard) || len(replies) != 0 {
+			t.Errorf("silence %q: %v", silence, err)
+		}
 	}
 }

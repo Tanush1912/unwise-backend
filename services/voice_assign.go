@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -45,6 +46,9 @@ Rules:
 
 Return JSON: {"assignments": [{"item": number, "words": "string", "people": [number]}]}`
 
+// ErrNothingHeard is for a recording without words, which is not a fault of anything.
+var ErrNothingHeard = errors.New("nothing was said")
+
 // AssignItemsFromSpeech returns the user IDs for each item the speaker covered, keyed by the
 // item's position. Everything the model returns is checked against the given lists.
 func (s *receiptService) AssignItemsFromSpeech(ctx context.Context, audio []byte, mimeType string, items []models.ReceiptItemData, people []models.UserInfo, speakerID string) (map[int][]string, error) {
@@ -55,13 +59,15 @@ func (s *receiptService) AssignItemsFromSpeech(ctx context.Context, audio []byte
 	var speech struct {
 		Transcript string `json:"transcript"`
 	}
-	if err := s.gemini.generate(ctx, GeminiSmartModel, &speech, genai.NewPartFromText(fmt.Sprintf(transcribePrompt, strings.Join(names, ", "))), genai.NewPartFromBytes(audio, mimeType)); err != nil {
+	if err := s.gemini.generate(ctx, GeminiSmartModel, &speech, genai.NewPartFromText(fmt.Sprintf(transcribePrompt, strings.Join(names, ", "))), genai.NewPartFromBytes(audio, mimeType)); errors.Is(err, errNotJSON) {
+		return nil, ErrNothingHeard
+	} else if err != nil {
 		return nil, fmt.Errorf("transcribing: %w", err)
 	}
-	assigned := make(map[int][]string)
 	if strings.TrimSpace(speech.Transcript) == "" {
-		return assigned, nil
+		return nil, ErrNothingHeard
 	}
+	assigned := make(map[int][]string)
 
 	var itemList, peopleList strings.Builder
 	for i, item := range items {

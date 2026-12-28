@@ -1,11 +1,13 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	apperrors "unwise-backend/errors"
 	"unwise-backend/models"
@@ -45,6 +47,7 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 		recentExpenses []models.Expense
 		allPayers      map[string][]models.ExpensePayer
 		allSplits      map[string][]models.ExpenseSplit
+		names          map[string]string
 	)
 	work, ctx := errgroup.WithContext(ctx)
 	work.Go(func() (err error) {
@@ -82,6 +85,15 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 		if allSplits, err = s.expenseRepo.GetSplitsByExpenseIDs(ctx, ids); err != nil {
 			return apperrors.DatabaseError("getting splits", err)
 		}
+		payerIDs := []string{}
+		for _, payers := range allPayers {
+			for _, payer := range payers {
+				payerIDs = append(payerIDs, payer.UserID)
+			}
+		}
+		if names, err = s.expenseRepo.GetNames(ctx, payerIDs); err != nil {
+			return apperrors.DatabaseError("getting names", err)
+		}
 		return nil
 	})
 	if err := work.Wait(); err != nil {
@@ -116,6 +128,9 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 			ReceiptImageURL: expense.ReceiptImageURL,
 			CreatedAt:       expense.CreatedAt,
 			Date:            expense.DateISO,
+			Day:             expense.Date,
+			UserNet:         netOf(userID, payers, splits),
+			PaidBy:          paidBy(userID, payers, names),
 		})
 	}
 
@@ -161,6 +176,38 @@ func (s *dashboardService) GetDashboard(ctx context.Context, userID, email, name
 		Groups:         groups,
 		RecentActivity: recentActivity,
 	}, nil
+}
+
+// netOf is what a bill changed for someone: positive when they paid more than their share.
+func netOf(userID string, payers []models.ExpensePayer, splits []models.ExpenseSplit) float64 {
+	net := 0.0
+	for _, payer := range payers {
+		if payer.UserID == userID {
+			net += payer.AmountPaid
+		}
+	}
+	for _, split := range splits {
+		if split.UserID == userID {
+			net -= split.Amount
+		}
+	}
+	return math.Round(net*RoundingFactor) / RoundingFactor
+}
+
+// paidBy names everyone who paid, "You" first, unless there are too many to read.
+func paidBy(userID string, payers []models.ExpensePayer, names map[string]string) string {
+	list := []string{}
+	for _, payer := range payers {
+		if payer.UserID == userID {
+			list = slices.Insert(list, 0, "You")
+		} else {
+			list = append(list, cmp.Or(publicName(names[payer.UserID]), "Someone who left"))
+		}
+	}
+	if len(list) > 2 {
+		return fmt.Sprintf("%d people", len(list))
+	}
+	return strings.Join(list, " and ")
 }
 
 func (s *dashboardService) generateActionTextOptimized(expense models.Expense, userID string, payers []models.ExpensePayer, splits []models.ExpenseSplit) string {

@@ -25,6 +25,8 @@ type CreateGroupRequest struct {
 	Currency string           `json:"currency"`
 	// MemberEmails can also have the IDs of people they know already.
 	MemberEmails []string `json:"member_emails"`
+	// Guests are people without an account, by name.
+	Guests []string `json:"guests"`
 }
 
 type UpdateGroupRequest struct {
@@ -116,7 +118,7 @@ func (h *Handlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	group, err := h.groupService.Create(r.Context(), userID, name, pickedType(req.Type), strings.TrimSpace(strings.ToUpper(req.Currency)), req.MemberEmails)
+	group, err := h.groupService.Create(r.Context(), userID, name, pickedType(req.Type), strings.TrimSpace(strings.ToUpper(req.Currency)), req.MemberEmails, req.Guests)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -436,7 +438,7 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 	writer := csv.NewWriter(w)
 	defer writer.Flush()
 
-	header := []string{"Date", "Description", "Category", "Cost", "Currency", "Paid By", "Your Share"}
+	header := []string{"Date", "Description", "Category", "Cost", "Currency", "Paid By", "Your Share", "You Sent", "You Received"}
 	if err := writer.Write(header); err != nil {
 		handleError(w, apperrors.InternalError(err))
 		return
@@ -454,6 +456,29 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 			paidBy = t.PaidByUser.Name
 		}
 
+		// A payment is not spending, so the shares can be added up.
+		money := func(amount float64) string {
+			if amount == 0 {
+				return ""
+			}
+			return strconv.FormatFloat(amount, 'f', 2, 64)
+		}
+		share, sent, received := strconv.FormatFloat(t.UserShare, 'f', 2, 64), "", ""
+		if t.Category != models.TransactionCategoryExpense {
+			paid, got := 0.0, 0.0
+			for _, payer := range t.Payers {
+				if payer.UserID == userID {
+					paid += payer.AmountPaid
+				}
+			}
+			for _, split := range t.Splits {
+				if split.UserID == userID {
+					got += split.Amount
+				}
+			}
+			share, sent, received = "", money(paid), money(got)
+		}
+
 		record := []string{
 			t.Date,
 			t.Description,
@@ -461,7 +486,9 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 			strconv.FormatFloat(t.TotalAmount, 'f', 2, 64),
 			t.Currency,
 			paidBy,
-			strconv.FormatFloat(t.UserShare, 'f', 2, 64),
+			share,
+			sent,
+			received,
 		}
 		if err := writer.Write(record); err != nil {
 			handleError(w, apperrors.InternalError(err))

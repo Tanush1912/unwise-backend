@@ -79,7 +79,7 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 		return nil, fmt.Errorf("getting tab version: %w", err)
 	}
 	rows, err := r.db.Pool.Query(ctx, `
-		SELECT t.id, t.name, t.emoji, t.kind, COALESCE(c.counts, '{}') FROM tab_tiles t
+		SELECT t.id, t.name, t.emoji, t.kind, COALESCE(c.counts, '{}'), t.is_shared FROM tab_tiles t
 		LEFT JOIN (
 			SELECT tile_id, jsonb_object_agg(user_id, n) counts
 			FROM (SELECT tile_id, user_id, COUNT(*) n FROM tab_taps WHERE tab_id = $1 AND removed_by IS NULL GROUP BY tile_id, user_id) x GROUP BY tile_id
@@ -113,8 +113,8 @@ func (r *TabRepository) Get(ctx context.Context, id string, latest int) (*models
 // AddTile reports false when the tab is full.
 func (r *TabRepository) AddTile(ctx context.Context, tabID string, tile models.TabTile, most int) (bool, error) {
 	tag, err := r.db.Pool.Exec(ctx, `
-		INSERT INTO tab_tiles (id, tab_id, name, emoji, kind) SELECT $1, $2::varchar, $3, $4, $6
-		WHERE (SELECT COUNT(*) FROM tab_tiles WHERE tab_id = $2::varchar) < $5`, tile.ID, tabID, tile.Name, tile.Emoji, most, tile.Kind)
+		INSERT INTO tab_tiles (id, tab_id, name, emoji, kind, is_shared) SELECT $1, $2::varchar, $3, $4, $6, $7
+		WHERE (SELECT COUNT(*) FROM tab_tiles WHERE tab_id = $2::varchar) < $5`, tile.ID, tabID, tile.Name, tile.Emoji, most, tile.Kind, tile.IsShared)
 	if err != nil {
 		return false, fmt.Errorf("adding tile: %w", err)
 	}

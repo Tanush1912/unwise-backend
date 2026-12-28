@@ -36,6 +36,21 @@ func (r *LinkRepository) code(ctx context.Context, query, id, fresh string, rese
 	return code, nil
 }
 
+// HidesBills reports whether the group's link shows no bills and balances.
+func (r *LinkRepository) HidesBills(ctx context.Context, groupID string) (hides bool, err error) {
+	if err := r.db.Pool.QueryRow(ctx, `SELECT link_hides_bills FROM groups WHERE id = $1`, groupID).Scan(&hides); err != nil {
+		return false, fmt.Errorf("getting link setting: %w", err)
+	}
+	return hides, nil
+}
+
+func (r *LinkRepository) SetHidesBills(ctx context.Context, groupID string, hides bool) error {
+	if _, err := r.db.Pool.Exec(ctx, `UPDATE groups SET link_hides_bills = $2 WHERE id = $1`, groupID, hides); err != nil {
+		return fmt.Errorf("saving link setting: %w", err)
+	}
+	return nil
+}
+
 // GroupByCode returns an empty ID when no group has this code.
 func (r *LinkRepository) GroupByCode(ctx context.Context, code string) (string, error) {
 	return r.find(ctx, `SELECT id FROM groups WHERE link_code = $1`, code)
