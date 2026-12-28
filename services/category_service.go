@@ -35,6 +35,7 @@ var knownWords = []struct {
 	category string
 	words    *regexp.Regexp
 }{
+	{"travel", regexp.MustCompile(`(?i)\b(bike|car|scooter|scooty|cycle|boat) (rent|rental|hire)\b|\brent(ed)? (a |the )?(bike|car|scooter|scooty|cycle|boat)s?\b`)},
 	{"home", regexp.MustCompile(`(?i)\b(rent|electricity|wi-?fi|internet|broadband|gas bill|water bill|maid|council tax)\b`)},
 	{"groceries", regexp.MustCompile(`(?i)\b(grocer(y|ies)|supermarket|vegetables|milk|bigbasket|blinkit|zepto|instamart|tesco|lidl|aldi|sainsbury'?s)\b`)},
 	{"stay", regexp.MustCompile(`(?i)\b(hotel|hostel|airbnb|villa|resort|homestay)\b`)},

@@ -22,7 +22,7 @@ type GroupService interface {
 	GetByUserID(ctx context.Context, userID string) ([]models.Group, error)
 	GetDetailedByUserID(ctx context.Context, userID string) ([]models.Group, error)
 	Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, memberEmails []string) (*models.Group, error)
-	Update(ctx context.Context, groupID, userID string, name string) (*models.Group, error)
+	Update(ctx context.Context, groupID, userID string, name string, groupType models.GroupType) (*models.Group, error)
 	UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error)
 	UpdateDefaultCurrency(ctx context.Context, groupID, userID, currency string) (*models.Group, error)
 	SetDefaultSplit(ctx context.Context, groupID, userID string, split *models.DefaultSplit) error
@@ -108,7 +108,8 @@ func (s *groupService) GetDetailedByUserID(ctx context.Context, userID string) (
 }
 
 func (s *groupService) Create(ctx context.Context, userID string, name string, groupType models.GroupType, currency string, members []string) (*models.Group, error) {
-	if groupType == "" {
+	isPicked := groupType != ""
+	if !isPicked {
 		groupType = models.GroupTypeOther
 	}
 
@@ -123,6 +124,7 @@ func (s *groupService) Create(ctx context.Context, userID string, name string, g
 		ID:              uuid.New().String(),
 		Name:            name,
 		Type:            groupType,
+		IsTypePicked:    isPicked,
 		DefaultCurrency: currency,
 	}
 
@@ -158,25 +160,21 @@ func (s *groupService) Create(ctx context.Context, userID string, name string, g
 	return s.groupRepo.GetByID(ctx, group.ID)
 }
 
-func (s *groupService) Update(ctx context.Context, groupID, userID string, name string) (*models.Group, error) {
+// Update changes what is given, a name or a type.
+func (s *groupService) Update(ctx context.Context, groupID, userID string, name string, groupType models.GroupType) (*models.Group, error) {
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
 		return nil, err
 	}
-
-	group, err := s.groupRepo.GetByID(ctx, groupID)
-	if err != nil {
-		if apperrors.IsNotFoundError(err) {
-			return nil, apperrors.GroupNotFound()
-		}
-		return nil, apperrors.DatabaseError("getting group", err)
-	}
-
-	group.Name = name
-	if err := s.groupRepo.Update(ctx, group); err != nil {
+	if err := s.groupRepo.Update(ctx, groupID, name, groupType); err != nil {
 		return nil, apperrors.DatabaseError("updating group", err)
 	}
-
-	return s.groupRepo.GetByID(ctx, groupID)
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if apperrors.IsNotFoundError(err) {
+		return nil, apperrors.GroupNotFound()
+	} else if err != nil {
+		return nil, apperrors.DatabaseError("getting group", err)
+	}
+	return group, nil
 }
 
 func (s *groupService) UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error) {

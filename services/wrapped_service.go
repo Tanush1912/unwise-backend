@@ -6,6 +6,8 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	apperrors "unwise-backend/errors"
@@ -26,6 +28,12 @@ const (
 	topWrappedDays  = 5
 	maxReceiptRows  = 6
 	shownStoryLasts = 14 * 24 * time.Hour
+	// minNightQuietDays: nobody waits days to know that a night is over, but the first day of a trip looks the same.
+	minNightQuietDays = 2
+	// minMonths is from how many months on a story goes by month instead of by day.
+	minMonths = 3
+	// maxMonths is a year. Longer stories go by year, because they have two of the same month.
+	maxMonths = 12
 )
 
 type WrappedService struct {
@@ -39,11 +47,31 @@ func NewWrappedService(expenseRepo repository.ExpenseRepository, groupRepo repos
 }
 
 // GetOffer returns the story this group should be offered now, if any: one that a member showed
-// to everyone, or the story of a trip that has just ended.
+// to everyone, the story of a trip that has just ended, or that of the year for people who go on.
 func (s *WrappedService) GetOffer(ctx context.Context, groupID, userID string) (*models.Wrapped, error) {
 	if err := RequireGroupMembership(ctx, s.groupRepo, groupID, userID); err != nil {
 		return nil, err
 	}
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting group", err)
+	}
+	transactions, err := s.expenseRepo.GetTransactionsByGroupID(ctx, groupID)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting transactions", err)
+	}
+	groupType := typeOf(group, billsBetween(transactions, "", ""))
+	wrapped, err := s.offer(ctx, groupID, userID, groupType, transactions)
+	if err != nil {
+		return nil, err
+	}
+	if group.IsTypePicked || groupType != models.GroupTypeOther {
+		wrapped.GroupType = groupType
+	}
+	return wrapped, nil
+}
+
+func (s *WrappedService) offer(ctx context.Context, groupID, userID string, groupType models.GroupType, transactions []models.Transaction) (*models.Wrapped, error) {
 	from, to, shownAt, err := s.groupRepo.GetShownStory(ctx, groupID)
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting shown story", err)
@@ -59,13 +87,20 @@ func (s *WrappedService) GetOffer(ctx context.Context, groupID, userID string) (
 		}
 	}
 
+	if year := yearToTell(transactions, groupType, time.Now()); year != "" {
+		wrapped, err := s.Get(ctx, groupID, userID, year+"-01-01", year+"-12-31")
+		if err != nil {
+			return nil, err
+		}
+		if wrapped.WrappedFacts != nil {
+			wrapped.Offer, wrapped.OfferKey = "ready", year
+			return wrapped, nil
+		}
+	}
+
 	wrapped, err := s.Get(ctx, groupID, userID, "", "")
 	if err != nil || wrapped.WrappedFacts == nil {
 		return wrapped, err
-	}
-	transactions, err := s.expenseRepo.GetTransactionsByGroupID(ctx, groupID)
-	if err != nil {
-		return nil, apperrors.DatabaseError("getting transactions", err)
 	}
 	couples, err := loadCouples(ctx, s.groupRepo, groupID)
 	if err != nil {
@@ -75,7 +110,7 @@ func (s *WrappedService) GetOffer(ctx context.Context, groupID, userID string) (
 	if err != nil {
 		return nil, apperrors.DatabaseError("getting trip answer", err)
 	}
-	wrapped.Offer, wrapped.OfferKey = wrappedOffer(billsBetween(transactions, "", ""), isSettled(transactions, couples), isOver, answeredAt, time.Now()), wrapped.To
+	wrapped.Offer, wrapped.OfferKey = wrappedOffer(billsBetween(transactions, "", ""), groupType, isSettled(transactions, couples), isOver, answeredAt, time.Now()), wrapped.To
 	return wrapped, nil
 }
 
@@ -147,6 +182,10 @@ func (s *WrappedService) Get(ctx context.Context, groupID, userID, from, to stri
 		return nil, apperrors.ExchangeRatesUnavailable(err)
 	}
 	facts.Currency, facts.IsEstimate = currency, isMixed
+	// With two currencies the lines would not add up to the total.
+	if night := oneNight(bills); night != nil && !isMixed {
+		facts.Night = nightLines(night)
+	}
 
 	items, err := s.expenseRepo.GetReceiptItems(ctx, biggestID)
 	if err != nil {
@@ -194,10 +233,37 @@ func daysBetween(from, to string) int {
 	return int(math.Round(b.Sub(a).Hours() / 24))
 }
 
-// wrappedOffer guesses whether a trip has ended from how the group spends, because the group's
-// type is rarely set correctly. A trip is one short burst of bills followed by a silence that is
-// long compared to the group's own rhythm.
-func wrappedOffer(bills []models.Transaction, settled, isOver bool, answeredAt, now time.Time) string {
+// yearToTell is the year that people who go on, like in a flat, can look back on now: around New Year, when they
+// had bills in enough of its months.
+func yearToTell(transactions []models.Transaction, groupType models.GroupType, now time.Time) string {
+	year := now.Year()
+	switch {
+	case now.Month() == time.January && now.Day() <= 20:
+		year--
+	case now.Month() != time.December || now.Day() < 27:
+		return ""
+	}
+	name := strconv.Itoa(year)
+	months := map[string]bool{}
+	for _, bill := range billsBetween(transactions, name+"-01-01", name+"-12-31") {
+		months[bill.Date[:len("2026-01")]] = true
+	}
+	if groupType == models.GroupTypeTrip || len(months) < minMonths {
+		return ""
+	}
+	return name
+}
+
+func monthsBetween(from, to string) int {
+	a, _ := time.Parse("2006-01", from)
+	b, _ := time.Parse("2006-01", to)
+	return (b.Year()-a.Year())*12 + int(b.Month()) - int(a.Month())
+}
+
+// wrappedOffer guesses whether a trip has ended from how the group spends. A trip is one short burst of bills
+// followed by a silence that is long compared to the group's own rhythm. Only when someone said that it is a trip
+// can it be a long one, and a home is never over.
+func wrappedOffer(bills []models.Transaction, groupType models.GroupType, settled, isOver bool, answeredAt, now time.Time) string {
 	dates := []string{}
 	lastAdded := time.Time{}
 	for _, bill := range bills {
@@ -208,12 +274,17 @@ func wrappedOffer(bills []models.Transaction, settled, isOver bool, answeredAt, 
 	}
 	slices.Sort(dates)
 	first, last := dates[0], dates[len(dates)-1]
-	if daysBetween(first, last)+1 > maxTripDays {
+	if groupType == models.GroupTypeHome || (daysBetween(first, last)+1 > maxTripDays && groupType != models.GroupTypeTrip) {
 		return ""
 	}
 	longestGap := 0
 	for i := 1; i < len(dates); i++ {
 		longestGap = max(longestGap, daysBetween(dates[i-1], dates[i]))
+	}
+	minQuiet := max(minQuietDays, 3*longestGap)
+	if groupType != models.GroupTypeTrip && oneNight(bills) != nil {
+		// Midnight is no gap.
+		minQuiet = minNightQuietDays
 	}
 	// Bills are often typed in later, so adding one breaks the silence too.
 	today := now.Format(time.DateOnly)
@@ -223,7 +294,7 @@ func wrappedOffer(bills []models.Transaction, settled, isOver bool, answeredAt, 
 	switch {
 	case hasAnswer && isOver:
 		return "ready"
-	case quiet < max(minQuietDays, 3*longestGap):
+	case quiet < minQuiet:
 		return ""
 	case settled || quiet >= surelyOverDays:
 		return "ready"
@@ -236,6 +307,24 @@ func wrappedOffer(bills []models.Transaction, settled, isOver bool, answeredAt, 
 // wrappedFacts only states what the bills show. It also returns the biggest bill's ID.
 func wrappedFacts(bills []models.Transaction, members map[string]bool, convert func(float64, string) (float64, error)) (*models.WrappedFacts, string, error) {
 	facts := &models.WrappedFacts{From: bills[0].Date, To: bills[0].Date, Payers: []models.WrappedPerson{}}
+	months, monthsOf := map[string]bool{}, map[string]map[string]bool{}
+	nameOf := func(bill models.Transaction) string { return strings.ToLower(strings.TrimSpace(bill.Description)) }
+	for _, bill := range bills {
+		month, name := bill.Date[:len("2026-01")], nameOf(bill)
+		if months[month] = true; monthsOf[name] == nil {
+			monthsOf[name] = map[string]bool{}
+		}
+		monthsOf[name][month] = true
+	}
+	isLong := len(months) >= minMonths
+	unit := len("2026-01")
+	dates := slices.Sorted(maps.Keys(months))
+	if first, last := dates[0], dates[len(dates)-1]; monthsBetween(first, last) >= maxMonths {
+		unit = len("2026")
+	}
+	// The rent is the biggest bill of every month, so there is nothing to say about it.
+	isUsual := func(bill models.Transaction) bool { return isLong && len(monthsOf[nameOf(bill)]) >= minMonths }
+	isAllUsual := !slices.ContainsFunc(bills, func(bill models.Transaction) bool { return !isUsual(bill) })
 	perDay, paid, joined, people := map[string]float64{}, map[string]int{}, map[string]int{}, map[string]bool{}
 	var biggest *models.Transaction
 	most := 0.0
@@ -246,8 +335,12 @@ func wrappedFacts(bills []models.Transaction, members map[string]bool, convert f
 		}
 		facts.From, facts.To = min(facts.From, bill.Date), max(facts.To, bill.Date)
 		facts.Total += amount
-		perDay[bill.Date] += amount
-		if amount > most {
+		if isLong {
+			perDay[bill.Date[:unit]] += amount
+		} else {
+			perDay[bill.Date] += amount
+		}
+		if amount > most && (isAllUsual || !isUsual(bill)) {
 			biggest, most = &bills[i], amount
 		}
 		// Someone can be listed twice after claiming a guest's place.
@@ -278,9 +371,13 @@ func wrappedFacts(bills []models.Transaction, members map[string]bool, convert f
 	if worst, _, ok := winner(perDay, 0.01); ok && len(perDay) > 1 {
 		facts.WorstDay = worst
 	}
-	if daysBetween(facts.From, facts.To)+1 > maxWrappedDays && len(facts.Days) > topWrappedDays {
+	mostDays := topWrappedDays
+	if isLong {
+		mostDays = maxMonths
+	}
+	if daysBetween(facts.From, facts.To)+1 > maxWrappedDays && len(facts.Days) > mostDays {
 		byAmount := slices.SortedFunc(slices.Values(facts.Days), func(a, b models.WrappedDay) int { return cmp.Compare(b.Amount, a.Amount) })
-		facts.Days = slices.SortedFunc(slices.Values(byAmount[:topWrappedDays]), func(a, b models.WrappedDay) int { return cmp.Compare(a.Date, b.Date) })
+		facts.Days = slices.SortedFunc(slices.Values(byAmount[:mostDays]), func(a, b models.WrappedDay) int { return cmp.Compare(a.Date, b.Date) })
 	}
 
 	paidScores, freeScores := map[string]float64{}, map[string]float64{}

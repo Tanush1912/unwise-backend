@@ -17,7 +17,7 @@ type GroupRepository interface {
 	GetByUserID(ctx context.Context, userID string) ([]models.Group, error)
 	GetGroupsWithLastActivity(ctx context.Context, userID string) ([]models.DashboardGroup, error)
 	Create(ctx context.Context, group *models.Group) error
-	Update(ctx context.Context, group *models.Group) error
+	Update(ctx context.Context, groupID, name string, groupType models.GroupType) error
 	UpdateAvatarURL(ctx context.Context, groupID string, avatarURL string) error
 	UpdateDefaultCurrency(ctx context.Context, groupID string, currency string) error
 	SetDefaultSplit(ctx context.Context, groupID string, split *models.DefaultSplit) error
@@ -62,10 +62,10 @@ func (r *groupRepository) getQuerier() database.Querier {
 
 func (r *groupRepository) GetByID(ctx context.Context, id string) (*models.Group, error) {
 	var group models.Group
-	query := `SELECT id, name, type, default_currency, avatar_url, default_split, created_at, updated_at FROM groups WHERE id = $1`
+	query := `SELECT id, name, type, is_type_picked, default_currency, avatar_url, default_split, created_at, updated_at FROM groups WHERE id = $1`
 
 	err := r.getQuerier().QueryRow(ctx, query, id).Scan(
-		&group.ID, &group.Name, &group.Type, &group.DefaultCurrency, &group.AvatarURL, &group.DefaultSplit, &group.CreatedAt, &group.UpdatedAt,
+		&group.ID, &group.Name, &group.Type, &group.IsTypePicked, &group.DefaultCurrency, &group.AvatarURL, &group.DefaultSplit, &group.CreatedAt, &group.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("getting group by id: %w", err)
@@ -165,20 +165,22 @@ func (r *groupRepository) Create(ctx context.Context, group *models.Group) error
 		groupType = models.GroupTypeOther
 	}
 
-	query := `INSERT INTO groups (id, name, type, default_currency, created_at, updated_at)
-	          VALUES ($1, $2, $3, $4, NOW(), NOW())`
+	query := `INSERT INTO groups (id, name, type, default_currency, is_type_picked, created_at, updated_at)
+	          VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`
 
-	_, err := r.getQuerier().Exec(ctx, query, group.ID, group.Name, groupType, group.DefaultCurrency)
+	_, err := r.getQuerier().Exec(ctx, query, group.ID, group.Name, groupType, group.DefaultCurrency, group.IsTypePicked)
 	if err != nil {
 		return fmt.Errorf("creating group: %w", err)
 	}
 	return nil
 }
 
-func (r *groupRepository) Update(ctx context.Context, group *models.Group) error {
-	query := `UPDATE groups SET name = $1, updated_at = NOW() WHERE id = $2`
+// Update only touches what is given, so that a new name and a new type at the same moment both stay.
+func (r *groupRepository) Update(ctx context.Context, groupID, name string, groupType models.GroupType) error {
+	query := `UPDATE groups SET name = COALESCE(NULLIF($2, ''), name), type = COALESCE(NULLIF($3, ''), type),
+	          is_type_picked = is_type_picked OR $3 <> '', updated_at = NOW() WHERE id = $1`
 
-	_, err := r.getQuerier().Exec(ctx, query, group.Name, group.ID)
+	_, err := r.getQuerier().Exec(ctx, query, groupID, name, string(groupType))
 	if err != nil {
 		return fmt.Errorf("updating group: %w", err)
 	}
