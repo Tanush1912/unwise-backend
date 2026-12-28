@@ -46,12 +46,14 @@ func (h *MemoryHandlers) save(w http.ResponseWriter, r *http.Request) {
 		// What is missing stays as it is.
 		Place *string `json:"place"`
 		Note  *string `json:"note"`
+		// For a request that can arrive late: whatever is there already stays.
+		OnlyFirst bool `json:"only_first"`
 	}
 	if err := decodeOptional(r, &req); err != nil {
 		handleError(w, err)
 		return
 	}
-	respond(w, success, h.memoryService.Save(r.Context(), chi.URLParam(r, "expenseID"), userID, req.Place, req.Note))
+	respond(w, success, h.memoryService.Save(r.Context(), chi.URLParam(r, "expenseID"), userID, req.Place, req.Note, req.OnlyFirst))
 }
 
 func (h *MemoryHandlers) addPhoto(w http.ResponseWriter, r *http.Request) {

@@ -168,11 +168,11 @@ func (s *RecurringService) Repeat(ctx context.Context, expenseID, userID, every,
 		return apperrors.InvalidRequest("This cannot repeat.")
 	}
 	if expense.RecurringID != nil {
-		// Asked again after the first answer got lost.
+		// Asked again after the first answer got lost. The bill can have been corrected in between.
 		if same, err := s.recurringRepo.ByID(ctx, *expense.RecurringID); err != nil {
 			return apperrors.DatabaseError("getting recurring bill", err)
 		} else if same != nil && same.Every == every {
-			return nil
+			return s.Change(ctx, same.ID, userID, expenseID)
 		}
 	}
 	date, err := today(time.Now(), timeZone)

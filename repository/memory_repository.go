@@ -55,8 +55,9 @@ func (r *MemoryRepository) ByGroup(ctx context.Context, groupID string) (map[str
 	return memories, nil
 }
 
-// Save changes only what is given. It uses the spelling of a place that the group already has.
-func (r *MemoryRepository) Save(ctx context.Context, groupID, expenseID string, place, note *string) error {
+// Save changes only what is given, and with onlyFirst nothing that is there already. It uses the spelling of a
+// place that the group already has.
+func (r *MemoryRepository) Save(ctx context.Context, groupID, expenseID string, place, note *string, onlyFirst bool) error {
 	_, err := r.db.Pool.Exec(ctx, `
 		WITH known AS (SELECT place FROM memories WHERE group_id = $2::varchar AND LOWER(place) = LOWER($3::text) AND expense_id <> $1::varchar LIMIT 1),
 		new AS (SELECT COALESCE((SELECT place FROM known), $3::text) AS place)
@@ -64,7 +65,8 @@ func (r *MemoryRepository) Save(ctx context.Context, groupID, expenseID string, 
 		SELECT $1::varchar, $2::varchar, COALESCE(new.place, ''), COALESCE($4::text, '') FROM new
 		ON CONFLICT (expense_id) DO UPDATE SET
 			place = CASE WHEN $3::text IS NULL THEN memories.place ELSE EXCLUDED.place END,
-			note = COALESCE($4::text, memories.note)`, expenseID, groupID, place, note)
+			note = COALESCE($4::text, memories.note)
+		WHERE NOT $5`, expenseID, groupID, place, note, onlyFirst)
 	if err != nil {
 		return fmt.Errorf("saving memory: %w", err)
 	}

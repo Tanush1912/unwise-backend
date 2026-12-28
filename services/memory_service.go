@@ -133,7 +133,7 @@ func (s *MemoryService) groupOf(ctx context.Context, expenseID, userID string) (
 	return expense.GroupID, RequireGroupMembership(ctx, s.groupRepo, expense.GroupID, userID)
 }
 
-func (s *MemoryService) Save(ctx context.Context, expenseID, userID string, place, note *string) error {
+func (s *MemoryService) Save(ctx context.Context, expenseID, userID string, place, note *string, onlyFirst bool) error {
 	groupID, err := s.groupOf(ctx, expenseID, userID)
 	if err != nil {
 		return err
@@ -147,7 +147,7 @@ func (s *MemoryService) Save(ctx context.Context, expenseID, userID string, plac
 	if place != nil && utf8.RuneCountInString(*place) > maxPlaceLength || note != nil && utf8.RuneCountInString(*note) > maxNoteLength {
 		return apperrors.InvalidRequest("That is a bit too long.")
 	}
-	if err := s.memoryRepo.Save(ctx, groupID, expenseID, place, note); err != nil {
+	if err := s.memoryRepo.Save(ctx, groupID, expenseID, place, note, onlyFirst); err != nil {
 		return apperrors.DatabaseError("saving memory", err)
 	}
 	return nil
