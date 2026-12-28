@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,16 +38,14 @@ type PrivateFiles interface {
 	SignURLs(ctx context.Context, bucket string, paths []string, lasts time.Duration) (map[string]string, error)
 }
 
-type MemoryService struct {
-	memoryRepo  *repository.MemoryRepository
-	expenseRepo repository.ExpenseRepository
-	groupRepo   repository.GroupRepository
-	files       PrivateFiles
-	bucket      string
+// links makes links to the files of one private bucket. They are reused for half their life, so that
+// phones can keep what they already have.
+type links struct {
+	files  PrivateFiles
+	bucket string
 
-	mu sync.Mutex
-	// links are reused for half their life, so that phones can keep photos they already have.
-	links map[string]signedLink
+	mu    sync.Mutex
+	known map[string]signedLink
 }
 
 type signedLink struct {
@@ -54,8 +53,42 @@ type signedLink struct {
 	renewAt time.Time
 }
 
-func NewMemoryService(memoryRepo *repository.MemoryRepository, expenseRepo repository.ExpenseRepository, groupRepo repository.GroupRepository, files PrivateFiles, bucket string) *MemoryService {
-	return &MemoryService{memoryRepo: memoryRepo, expenseRepo: expenseRepo, groupRepo: groupRepo, files: files, bucket: bucket, links: map[string]signedLink{}}
+func newLinks(files PrivateFiles, bucket string) *links {
+	return &links{files: files, bucket: bucket, known: map[string]signedLink{}}
+}
+
+type MemoryService struct {
+	memoryRepo  *repository.MemoryRepository
+	expenseRepo repository.ExpenseRepository
+	groupRepo   repository.GroupRepository
+	files       PrivateFiles
+	bucket      string
+	photos      *links
+	receipts    *links
+}
+
+func NewMemoryService(memoryRepo *repository.MemoryRepository, expenseRepo repository.ExpenseRepository, groupRepo repository.GroupRepository, files PrivateFiles, bucket, receiptsBucket string) *MemoryService {
+	return &MemoryService{memoryRepo: memoryRepo, expenseRepo: expenseRepo, groupRepo: groupRepo, files: files, bucket: bucket, photos: newLinks(files, bucket), receipts: newLinks(files, receiptsBucket)}
+}
+
+// Receipts returns a link to the photo of every scanned bill in the group, by the ID of the bill. What
+// is stored with the bill only names the photo, and opens nothing.
+func (s *MemoryService) Receipts(ctx context.Context, groupID string) (map[string]string, error) {
+	names, err := s.memoryRepo.Receipts(ctx, groupID, s.receipts.bucket)
+	if err != nil {
+		return nil, apperrors.DatabaseError("getting receipts", err)
+	}
+	urls, err := s.receipts.sign(ctx, slices.Collect(maps.Values(names)))
+	if err != nil {
+		return nil, apperrors.StorageError("making links to receipts", err)
+	}
+	links := map[string]string{}
+	for expenseID, name := range names {
+		if urls[name] != "" {
+			links[expenseID] = urls[name]
+		}
+	}
+	return links, nil
 }
 
 func (s *MemoryService) GroupForMember(ctx context.Context, groupID, userID string) (string, error) {
@@ -75,7 +108,7 @@ func (s *MemoryService) ByGroup(ctx context.Context, groupID string) (map[string
 			paths = append(paths, photoPath(groupID, photo.ID), photoPath(groupID, photo.ID)+thumbSuffix)
 		}
 	}
-	urls, err := s.sign(ctx, paths)
+	urls, err := s.photos.sign(ctx, paths)
 	if err != nil {
 		// Places and notes are still worth showing.
 		zap.L().Error("Could not make links to photos", zap.Error(err))
@@ -90,16 +123,16 @@ func (s *MemoryService) ByGroup(ctx context.Context, groupID string) (map[string
 	return memories, nil
 }
 
-func (s *MemoryService) sign(ctx context.Context, paths []string) (map[string]string, error) {
+func (s *links) sign(ctx context.Context, paths []string) (map[string]string, error) {
 	now, urls, missing := time.Now(), map[string]string{}, []string{}
 	s.mu.Lock()
-	for path, link := range s.links {
+	for path, link := range s.known {
 		if now.After(link.renewAt) {
-			delete(s.links, path)
+			delete(s.known, path)
 		}
 	}
 	for _, path := range paths {
-		if link, ok := s.links[path]; ok {
+		if link, ok := s.known[path]; ok {
 			urls[path] = link.url
 		} else {
 			missing = append(missing, path)
@@ -117,7 +150,7 @@ func (s *MemoryService) sign(ctx context.Context, paths []string) (map[string]st
 	defer s.mu.Unlock()
 	for path, url := range signed {
 		urls[path] = url
-		s.links[path] = signedLink{url, now.Add(linkLasts / 2)}
+		s.known[path] = signedLink{url, now.Add(linkLasts / 2)}
 	}
 	return urls, nil
 }
@@ -211,8 +244,8 @@ func (s *MemoryService) deleteFiles(ctx context.Context, path string) {
 			zap.L().Warn("Could not delete a photo", zap.Error(err))
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.links, path)
-	delete(s.links, path+thumbSuffix)
+	s.photos.mu.Lock()
+	defer s.photos.mu.Unlock()
+	delete(s.photos.known, path)
+	delete(s.photos.known, path+thumbSuffix)
 }

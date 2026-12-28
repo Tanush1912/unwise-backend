@@ -73,6 +73,37 @@ func (r *MemoryRepository) Save(ctx context.Context, groupID, expenseID string, 
 	return nil
 }
 
+// Receipts returns the name of the photo of every scanned bill. A photo belongs to the group where it was
+// first put on a bill, also when that bill is deleted by now. Anywhere else it is left out, so that nobody gets to see it by
+// naming it in a bill of their own.
+func (r *MemoryRepository) Receipts(ctx context.Context, groupID, bucket string) (map[string]string, error) {
+	rows, err := r.db.Pool.Query(ctx, `
+		WITH used AS (
+			SELECT group_id, created_at, after->>'receipt_image_url' AS url FROM expense_history
+			-- What was there before the first thing we know about a bill is older than anything in the history.
+			UNION ALL SELECT group_id, CASE WHEN EXISTS (SELECT 1 FROM expense_history f WHERE f.expense_id = h.expense_id AND f.created_at < h.created_at)
+				THEN created_at ELSE '-infinity' END, before->>'receipt_image_url' FROM expense_history h
+			-- Only bills from before there was a history. For others, the photo can be newer than the bill.
+			UNION ALL SELECT group_id, created_at, receipt_image_url FROM expenses e
+				WHERE NOT EXISTS (SELECT 1 FROM expense_history h WHERE h.expense_id = e.id AND h.after->>'receipt_image_url' = e.receipt_image_url)
+		), photos AS (SELECT group_id, created_at, substring(url FROM $2) AS name FROM used)
+		SELECT id, name FROM (SELECT id, created_at, substring(receipt_image_url FROM $2) AS name FROM expenses WHERE group_id = $1) e
+		WHERE name IS NOT NULL AND (SELECT p.group_id FROM photos p WHERE p.name = e.name ORDER BY p.created_at LIMIT 1) = $1`,
+		groupID, `^https?://[^?#]+/object/public/`+bucket+`/([A-Za-z0-9_-]+)$`)
+	if err != nil {
+		return nil, fmt.Errorf("getting receipts: %w", err)
+	}
+	receipts := map[string]string{}
+	var id, url string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &url}, func() error {
+		receipts[id] = url
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("reading receipts: %w", err)
+	}
+	return receipts, nil
+}
+
 // AddPhoto reports false when the bill or the group has enough of them.
 func (r *MemoryRepository) AddPhoto(ctx context.Context, groupID, expenseID string, photo models.MemoryPhoto, perBill, perGroup int) (isAdded bool, err error) {
 	err = r.db.WithTx(ctx, func(q database.Querier) error {

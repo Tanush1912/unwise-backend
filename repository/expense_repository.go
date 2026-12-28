@@ -16,7 +16,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// KnownBill is a bill as it is now, and as it was when it was added.
+type KnownBill struct {
+	IsPayment  bool
+	Now, First models.ExpenseVersion
+}
+
 type ExpenseRepository interface {
+	KnownBills(ctx context.Context, groupID string) ([]KnownBill, error)
 	GetByID(ctx context.Context, id string) (*models.Expense, error)
 	GetByGroupID(ctx context.Context, groupID string) ([]models.Expense, error)
 	GetTransactionsByGroupID(ctx context.Context, groupID string) ([]models.Transaction, error)
@@ -690,17 +697,36 @@ func amountPattern(text string) string {
 	return "%" + likeEscaper.Replace(cmp.Or(amount, text)) + "%"
 }
 
-// Search looks at names, receipt items, payers and amounts in every group the user is in.
+func (r *expenseRepository) KnownBills(ctx context.Context, groupID string) ([]KnownBill, error) {
+	rows, err := r.getQuerier().Query(ctx, `
+		SELECT e.category <> 'EXPENSE', now.version, COALESCE((
+			-- Bills from before the history start with their first change.
+			SELECT CASE WHEN action = 'added' THEN after ELSE before END FROM expense_history WHERE expense_id = e.id ORDER BY created_at LIMIT 1), now.version)
+		FROM expenses e, LATERAL (SELECT jsonb_build_object(
+			'date', e.date_only::TEXT, 'description', e.description, 'amount', e.total_amount, 'currency', e.currency,
+			'payers', COALESCE((SELECT jsonb_agg(jsonb_build_object('user_id', p.user_id, 'amount', p.amount_paid)) FROM expense_payers p WHERE p.expense_id = e.id), '[]'),
+			'splits', COALESCE((SELECT jsonb_agg(jsonb_build_object('user_id', s.user_id, 'amount', s.amount)) FROM expense_splits s WHERE s.expense_id = e.id), '[]')) AS version) now
+		WHERE e.group_id = $1 ORDER BY e.created_at, e.id`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("getting known bills: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[KnownBill])
+}
+
+// Search looks at names, receipt items, places, notes, payers and amounts in every group the user is in.
 func (r *expenseRepository) Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error) {
 	pattern := "%" + likeEscaper.Replace(text) + "%"
 	rows, err := r.getQuerier().Query(ctx, `
 		SELECT e.id, e.group_id, g.name, e.description, e.total_amount, e.currency, e.date_only::TEXT,
 		       COALESCE((SELECT string_agg(u.name, ' and ' ORDER BY u.name) FROM expense_payers p JOIN users u ON u.id = p.user_id WHERE p.expense_id = e.id), ''),
-		       CASE WHEN e.description ILIKE $2 THEN '' ELSE COALESCE((SELECT i.name FROM receipt_items i WHERE i.expense_id = e.id AND i.name ILIKE $2 ORDER BY i.name LIMIT 1), '') END
+		       CASE WHEN e.description ILIKE $2 THEN '' ELSE COALESCE(
+		           (SELECT i.name FROM receipt_items i WHERE i.expense_id = e.id AND i.name ILIKE $2 ORDER BY i.name LIMIT 1),
+		           CASE WHEN o.place ILIKE $2 THEN o.place WHEN o.note ILIKE $2 THEN LEFT(o.note, 80) END, '') END
 		FROM expenses e
 		JOIN group_members m ON m.group_id = e.group_id AND m.user_id = $1
 		JOIN groups g ON g.id = e.group_id
-		WHERE e.description ILIKE $2
+		LEFT JOIN memories o ON o.expense_id = e.id
+		WHERE e.description ILIKE $2 OR o.place ILIKE $2 OR o.note ILIKE $2
 		   OR e.total_amount::TEXT LIKE $4
 		   OR EXISTS (SELECT 1 FROM receipt_items i WHERE i.expense_id = e.id AND i.name ILIKE $2)
 		   OR EXISTS (SELECT 1 FROM expense_payers p JOIN users u ON u.id = p.user_id WHERE p.expense_id = e.id AND u.name ILIKE $2)

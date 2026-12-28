@@ -120,6 +120,16 @@ func (r *RecurringRepository) SetBill(ctx context.Context, id string, bill *mode
 	return nil
 }
 
+// IsLatest reports whether no later bill was added by the same repeating one.
+func (r *RecurringRepository) IsLatest(ctx context.Context, id, expenseID string) (isLatest bool, err error) {
+	err = r.db.Pool.QueryRow(ctx, `
+		SELECT NOT EXISTS (SELECT 1 FROM expenses l JOIN expenses e ON e.id = $2 WHERE l.recurring_id = $1 AND l.id <> e.id AND l.transaction_timestamp > e.transaction_timestamp)`, id, expenseID).Scan(&isLatest)
+	if err != nil {
+		return false, fmt.Errorf("finding later bills: %w", err)
+	}
+	return isLatest, nil
+}
+
 func (r *RecurringRepository) Delete(ctx context.Context, id string) error {
 	if _, err := r.db.Pool.Exec(ctx, `DELETE FROM recurring_bills WHERE id = $1`, id); err != nil {
 		return fmt.Errorf("stopping recurring bill: %w", err)

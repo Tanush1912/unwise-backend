@@ -103,6 +103,10 @@ func (m *mockExpenseRepo) GetGroupMemberBalances(ctx context.Context, groupID st
 	return m.balances, nil
 }
 
+func (m *mockExpenseRepo) KnownBills(ctx context.Context, groupID string) ([]repository.KnownBill, error) {
+	return nil, nil
+}
+
 func (m *mockExpenseRepo) Search(ctx context.Context, userID, text string, limit int) ([]models.SearchResult, error) {
 	return nil, nil
 }

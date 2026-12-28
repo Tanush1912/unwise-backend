@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	apperrors "unwise-backend/errors"
+	"unwise-backend/models"
 	"unwise-backend/repository"
 )
 
@@ -54,6 +56,13 @@ var wholeUnitCurrencies = map[string]bool{
 	"UGX": true, "VUV": true, "XOF": true, "YER": true,
 }
 
+// noSmallerUnit are those that have nothing smaller at all. A card can still be charged 100.50 forint.
+// Keep in sync with lib/currency.ts of the site.
+var noSmallerUnit = map[string]bool{
+	"BIF": true, "CLP": true, "DJF": true, "GNF": true, "ISK": true, "JPY": true, "KMF": true, "KRW": true,
+	"PYG": true, "RWF": true, "UGX": true, "VND": true, "VUV": true, "XAF": true, "XOF": true, "XPF": true,
+}
+
 func formatMoney(amount float64, currency string) string {
 	symbol, ok := currencySymbols[currency]
 	if !ok {
@@ -73,6 +82,42 @@ func formatMoney(amount float64, currency string) string {
 		return symbol + whole
 	}
 	return symbol + whole + "." + fraction
+}
+
+// hasFraction reports an amount that nobody can pay, like 100.50 yen.
+func hasFraction(amount float64, currency string) bool {
+	return noSmallerUnit[currency] && math.Abs(amount-math.Round(amount)) > 0.001
+}
+
+func fractionError(currency string) error {
+	return apperrors.InvalidRequest(currency + " has no smaller unit. Use whole amounts.")
+}
+
+// checkWholeUnits refuses new amounts with a fraction where there is none. Bills from before this
+// was checked can still get another name or date.
+func checkWholeUnits(expense *models.Expense, splits []models.ExpenseSplit, existing *models.Expense) error {
+	if !noSmallerUnit[expense.Currency] {
+		return nil
+	}
+	is := versionOf(expense, splits)
+	if existing != nil {
+		if was := versionOf(existing, existing.Splits); was.Amount == is.Amount && was.Currency == is.Currency && sameShares(was.Payers, is.Payers) && sameShares(was.Splits, is.Splits) {
+			return nil
+		}
+	}
+	if hasFraction(expense.TotalAmount, expense.Currency) {
+		return fractionError(expense.Currency)
+	}
+	for _, share := range slices.Concat(is.Payers, is.Splits) {
+		if hasFraction(share.Amount, expense.Currency) {
+			return fractionError(expense.Currency)
+		}
+	}
+	return nil
+}
+
+func sameShares(a, b []models.VersionShare) bool {
+	return slices.EqualFunc(a, b, func(a, b models.VersionShare) bool { return a.UserID == b.UserID && a.Amount == b.Amount })
 }
 
 func normalizeCurrency(code string) string {

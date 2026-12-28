@@ -79,7 +79,7 @@ func main() {
 
 	storageService := storage.NewSupabaseStorage(cfg.SupabaseStorageURL, cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 
-	memoryHandlers := handlers.NewMemoryHandlers(services.NewMemoryService(repository.NewMemoryRepository(db), expenseRepo, groupRepo, storageService, cfg.SupabaseMemoriesBucket))
+	memoryHandlers := handlers.NewMemoryHandlers(services.NewMemoryService(repository.NewMemoryRepository(db), expenseRepo, groupRepo, storageService, cfg.SupabaseMemoriesBucket, cfg.SupabaseStorageBucket))
 
 	ticketHandlers := handlers.NewTicketHandlers(services.NewTicketService(repository.NewTicketRepository(db), groupRepo, storageService, cfg.SupabaseTicketsBucket))
 
