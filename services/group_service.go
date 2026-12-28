@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -697,15 +696,16 @@ func (s *groupService) CreateSettlements(ctx context.Context, groupID, requester
 			if err != nil {
 				return apperrors.DatabaseError("getting group member balances", err)
 			}
-			// Old bills can have left half a yen somewhere, and then it has to be possible to pay it.
+			if couples, err = loadCouples(ctx, groupRepo, groupID); err != nil {
+				return err
+			}
+			// Old bills can have left someone with half a yen, and then it has to be possible to pay it.
 			for _, e := range expenses {
-				hasOld := slices.ContainsFunc(slices.Collect(maps.Values(balances)), func(b map[string]float64) bool { return hasFraction(b[e.Currency], e.Currency) })
+				from, to := *e.PaidByUserID, e.Splits[0].UserID
+				hasOld := slices.ContainsFunc([]string{from, to, couples.partnerOf(from), couples.partnerOf(to)}, func(id string) bool { return hasFraction(balances[id][e.Currency], e.Currency) })
 				if isFraction(e) && !hasOld {
 					return fractionError(e.Currency)
 				}
-			}
-			if couples, err = loadCouples(ctx, groupRepo, groupID); err != nil {
-				return err
 			}
 			debts = settlementsFor(couples.combine(balances, requesterID))
 		}

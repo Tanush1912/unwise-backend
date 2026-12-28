@@ -700,7 +700,8 @@ func amountPattern(text string) string {
 func (r *expenseRepository) KnownBills(ctx context.Context, groupID string) ([]KnownBill, error) {
 	rows, err := r.getQuerier().Query(ctx, `
 		SELECT e.category <> 'EXPENSE', now.version, COALESCE((
-			SELECT after FROM expense_history WHERE expense_id = e.id AND action = 'added' ORDER BY created_at LIMIT 1), now.version)
+			-- Bills from before the history start with their first change.
+			SELECT CASE WHEN action = 'added' THEN after ELSE before END FROM expense_history WHERE expense_id = e.id ORDER BY created_at LIMIT 1), now.version)
 		FROM expenses e, LATERAL (SELECT jsonb_build_object(
 			'date', e.date_only::TEXT, 'description', e.description, 'amount', e.total_amount, 'currency', e.currency,
 			'payers', COALESCE((SELECT jsonb_agg(jsonb_build_object('user_id', p.user_id, 'amount', p.amount_paid)) FROM expense_payers p WHERE p.expense_id = e.id), '[]'),
