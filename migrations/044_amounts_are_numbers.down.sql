@@ -1,0 +1,3 @@
+ALTER TABLE expense_splits DROP CONSTRAINT expense_splits_amount_is_number;
+ALTER TABLE expense_payers DROP CONSTRAINT expense_payers_amount_is_number;
+ALTER TABLE expenses DROP CONSTRAINT expenses_amount_is_number;

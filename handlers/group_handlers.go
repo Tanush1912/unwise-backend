@@ -486,11 +486,11 @@ func (h *Handlers) ExportGroupCSV(w http.ResponseWriter, r *http.Request) {
 
 		record := []string{
 			t.Date,
-			t.Description,
+			plainCell(t.Description),
 			string(t.Category),
 			strconv.FormatFloat(t.TotalAmount, 'f', 2, 64),
 			t.Currency,
-			paidBy,
+			plainCell(paidBy),
 			share,
 			sent,
 			received,

@@ -20,6 +20,8 @@ const (
 const (
 	GeneralRateLimit = 500
 	AIRateLimit      = 8
+	// AddressRateLimit is for everything that tells whether an email address has an account.
+	AddressRateLimit = 40
 	// PublicRateLimit applies to pages that work without signing in.
 	PublicRateLimit = 60
 	// TabRateLimit is high because everyone at the table shares the same Wi-Fi address.

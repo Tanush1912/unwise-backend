@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 )
 
 func SecurityHeaders(next http.Handler) http.Handler {
@@ -23,17 +24,18 @@ func StrictTransportSecurity(next http.Handler) http.Handler {
 	})
 }
 
+// maxUpload is for a whole form with files. The server keeps all of it in memory.
+const maxUpload = 11 << 20
+
+// MaxBodySize lets only signed-in people send files. The type is just what the sender says it is.
 func MaxBodySize(maxBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Content-Type") != "" {
-				contentType := r.Header.Get("Content-Type")
-				if len(contentType) >= 19 && contentType[:19] == "multipart/form-data" {
-					next.ServeHTTP(w, r)
-					return
-				}
+			limit := maxBytes
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") && !strings.HasPrefix(r.URL.Path, "/api/public/") {
+				limit = maxUpload
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			next.ServeHTTP(w, r)
 		})
 	}

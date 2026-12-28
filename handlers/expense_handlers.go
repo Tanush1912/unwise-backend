@@ -167,7 +167,7 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		TotalAmount:       req.TotalAmount,
 		Currency:          req.Currency,
 		Description:       req.Description,
-		ReceiptImageURL:   req.ReceiptImageURL,
+		ReceiptImageURL:   h.ownReceipt(r, req.ReceiptImageURL),
 		Type:              req.Type,
 		Tax:               req.Tax,
 		CGST:              req.CGST,
@@ -220,7 +220,7 @@ func (h *Handlers) CreateExpense(w http.ResponseWriter, r *http.Request) {
 }
 
 // readUpdate reads a changed version of an expense.
-func readUpdate(r *http.Request) (*models.Expense, []models.ExpenseSplit, error) {
+func (h *Handlers) readUpdate(r *http.Request) (*models.Expense, []models.ExpenseSplit, error) {
 	var req UpdateExpenseRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return nil, nil, apperrors.InvalidRequest("Invalid request body. Please provide valid JSON.")
@@ -257,7 +257,7 @@ func readUpdate(r *http.Request) (*models.Expense, []models.ExpenseSplit, error)
 		TotalAmount:     req.TotalAmount,
 		Currency:        req.Currency,
 		Description:     req.Description,
-		ReceiptImageURL: req.ReceiptImageURL,
+		ReceiptImageURL: h.ownReceipt(r, req.ReceiptImageURL),
 		Type:            req.Type,
 		Tax:             req.Tax,
 		CGST:            req.CGST,
@@ -308,7 +308,7 @@ func (h *Handlers) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	expense, splits, err := readUpdate(r)
+	expense, splits, err := h.readUpdate(r)
 	if err != nil {
 		handleError(w, err)
 		return
@@ -329,7 +329,7 @@ func (h *Handlers) SetAsideExpense(w http.ResponseWriter, r *http.Request) {
 		handleError(w, err)
 		return
 	}
-	expense, splits, err := readUpdate(r)
+	expense, splits, err := h.readUpdate(r)
 	if err != nil {
 		handleError(w, err)
 		return
