@@ -80,7 +80,9 @@ func (r *MemoryRepository) Receipts(ctx context.Context, groupID, bucket string)
 	rows, err := r.db.Pool.Query(ctx, `
 		WITH used AS (
 			SELECT group_id, created_at, after->>'receipt_image_url' AS url FROM expense_history
-			UNION ALL SELECT group_id, created_at, before->>'receipt_image_url' FROM expense_history
+			-- What was there before the first thing we know about a bill is older than anything in the history.
+			UNION ALL SELECT group_id, CASE WHEN EXISTS (SELECT 1 FROM expense_history f WHERE f.expense_id = h.expense_id AND f.created_at < h.created_at)
+				THEN created_at ELSE '-infinity' END, before->>'receipt_image_url' FROM expense_history h
 			-- Only bills from before there was a history. For others, the photo can be newer than the bill.
 			UNION ALL SELECT group_id, created_at, receipt_image_url FROM expenses e
 				WHERE NOT EXISTS (SELECT 1 FROM expense_history h WHERE h.expense_id = e.id AND h.after->>'receipt_image_url' = e.receipt_image_url)
