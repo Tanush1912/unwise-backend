@@ -14,7 +14,7 @@ var (
 	// Taxis and petrol say nothing: people who live together pay for those too.
 	tripBill = regexp.MustCompile(`(?i)\b(flights?|airport|visa|luggage|ferry|safari|sightseeing)\b`)
 	tripName = regexp.MustCompile(`(?i)\b(trip|vacation|holidays?|weekend|getaway|tour|roadtrip|honeymoon)\b`)
-	homeName = regexp.MustCompile(`(?i)\b(flat|apartment|flatmates|roommates|roomies|hostel|pg)\b`)
+	homeName = regexp.MustCompile(`(?i)\b(home|flat|apartment|flatmates|roommates|roomies|hostel|pg)\b`)
 )
 
 // typeOf is what someone picked for the group, or else what its bills look like. "Other" means that they do not say.
@@ -97,22 +97,21 @@ func oneNight(bills []models.Transaction) []models.Transaction {
 
 // nightLines is the receipt of a whole night. With a lot of bills it keeps the biggest, and still adds up.
 func nightLines(night []models.Transaction) []models.WrappedLine {
-	least := 0.0
+	shown := map[string]bool{}
+	byAmount := slices.SortedStableFunc(slices.Values(night), func(a, b models.Transaction) int { return cmp.Compare(b.TotalAmount, a.TotalAmount) })
 	if len(night) > maxNightRows {
-		amounts := []float64{}
-		for _, bill := range night {
-			amounts = append(amounts, bill.TotalAmount)
-		}
-		slices.SortFunc(amounts, func(a, b float64) int { return cmp.Compare(b, a) })
-		least = amounts[maxNightRows-2]
+		byAmount = byAmount[:maxNightRows-1]
+	}
+	for _, bill := range byAmount {
+		shown[bill.ID] = true
 	}
 	lines, rest := []models.WrappedLine{}, 0.0
 	for _, bill := range night {
-		if bill.TotalAmount < least || (least > 0 && len(lines) == maxNightRows-1) {
+		if shown[bill.ID] {
+			lines = append(lines, models.WrappedLine{Time: bill.Time[:len("15:04")], Name: bill.Description, Amount: bill.TotalAmount})
+		} else {
 			rest += bill.TotalAmount
-			continue
 		}
-		lines = append(lines, models.WrappedLine{Time: bill.Time[:len("15:04")], Name: bill.Description, Amount: bill.TotalAmount})
 	}
 	if rest > 0 {
 		lines = append(lines, models.WrappedLine{Name: "Everything else", Amount: math.Round(rest*RoundingFactor) / RoundingFactor})

@@ -83,7 +83,7 @@ func TestGroupType(t *testing.T) {
 func TestOneNight(t *testing.T) {
 	at := func(times ...string) (bills []models.Transaction) {
 		for i, day := range times {
-			bills = append(bills, models.Transaction{Expense: models.Expense{Date: day[:10], Time: day[11:] + ":00", TotalAmount: float64(100 + i), Description: "x"}})
+			bills = append(bills, models.Transaction{Expense: models.Expense{Date: day[:10], Time: day[11:] + ":00", TotalAmount: float64(100 + i), Description: "x", ID: day}})
 		}
 		return bills
 	}
@@ -108,6 +108,14 @@ func TestOneNight(t *testing.T) {
 	}
 	if len(lines) != maxNightRows || sum != 936 {
 		t.Errorf("%d lines, %v in total", len(lines), sum)
+	}
+	same := oneNight(at("2026-12-05 18:00", "2026-12-05 19:00", "2026-12-05 20:00", "2026-12-05 21:00", "2026-12-05 22:00", "2026-12-05 23:00", "2026-12-06 00:10", "2026-12-06 01:10"))
+	for i := range same {
+		same[i].TotalAmount = 10
+	}
+	same[6].TotalAmount = 100
+	if lines = nightLines(same); lines[5].Amount != 100 || lines[6].Amount != 20 {
+		t.Errorf("the biggest bill is missing: %+v", lines)
 	}
 }
 
@@ -141,6 +149,29 @@ func TestWhenItIsOffered(t *testing.T) {
 	} {
 		if !got {
 			t.Error(name)
+		}
+	}
+}
+
+func TestLongStoriesAddUp(t *testing.T) {
+	for months, want := range map[int]string{12: "2025-01", 13: "2025"} {
+		bills, total := []models.Transaction{}, 0.0
+		for i := range months {
+			amount := float64(i + 1)
+			total += amount
+			day := time.Date(2025, time.Month(i+1), 5, 0, 0, 0, 0, time.UTC)
+			bills = append(bills, models.Transaction{Expense: models.Expense{Date: day.Format(time.DateOnly), TotalAmount: amount, Currency: "INR"}})
+		}
+		facts, _, err := wrappedFacts(bills, nil, func(amount float64, _ string) (float64, error) { return amount, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := 0.0
+		for _, day := range facts.Days {
+			sum += day.Amount
+		}
+		if facts.Days[0].Date != want || sum != total || facts.Total != total {
+			t.Errorf("%d months: %+v, total %v", months, facts.Days, facts.Total)
 		}
 	}
 }

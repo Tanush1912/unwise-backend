@@ -138,7 +138,9 @@ func (m *mockGroupRepo) GetGroupsWithLastActivity(ctx context.Context, userID st
 	return nil, nil
 }
 func (m *mockGroupRepo) Create(ctx context.Context, group *models.Group) error { return nil }
-func (m *mockGroupRepo) Update(ctx context.Context, group *models.Group) error { return nil }
+func (m *mockGroupRepo) Update(ctx context.Context, groupID, name string, groupType models.GroupType) error {
+	return nil
+}
 func (m *mockGroupRepo) UpdateAvatarURL(ctx context.Context, groupID, avatarURL string) error {
 	return nil
 }

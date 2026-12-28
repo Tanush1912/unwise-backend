@@ -147,6 +147,10 @@ func (h *Handlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name, groupType := strings.TrimSpace(req.Name), pickedType(req.Type)
+	if req.Type != "" && groupType == "" {
+		handleError(w, apperrors.InvalidRequest("Unknown group type."))
+		return
+	}
 	if name == "" && groupType == "" {
 		handleError(w, apperrors.MissingRequiredField("Group name"))
 		return

@@ -484,7 +484,7 @@ type WrappedFacts struct {
 	IsEstimate bool    `json:"is_estimate"`
 	Total      float64 `json:"total"`
 	People     int     `json:"people"`
-	// Days are whole months, like "2026-03", when the story is that long.
+	// Days are whole months, like "2026-03", or years, like "2026", when the story is that long.
 	Days []WrappedDay `json:"days"`
 	// Night has every bill with its time when all of them are from one night.
 	Night     []WrappedLine   `json:"night,omitempty"`

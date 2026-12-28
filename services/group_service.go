@@ -165,26 +165,16 @@ func (s *groupService) Update(ctx context.Context, groupID, userID string, name 
 	if err := s.requireMembership(ctx, groupID, userID); err != nil {
 		return nil, err
 	}
-
-	group, err := s.groupRepo.GetByID(ctx, groupID)
-	if err != nil {
-		if apperrors.IsNotFoundError(err) {
-			return nil, apperrors.GroupNotFound()
-		}
-		return nil, apperrors.DatabaseError("getting group", err)
-	}
-
-	if name != "" {
-		group.Name = name
-	}
-	if groupType != "" {
-		group.Type, group.IsTypePicked = groupType, true
-	}
-	if err := s.groupRepo.Update(ctx, group); err != nil {
+	if err := s.groupRepo.Update(ctx, groupID, name, groupType); err != nil {
 		return nil, apperrors.DatabaseError("updating group", err)
 	}
-
-	return s.groupRepo.GetByID(ctx, groupID)
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if apperrors.IsNotFoundError(err) {
+		return nil, apperrors.GroupNotFound()
+	} else if err != nil {
+		return nil, apperrors.DatabaseError("getting group", err)
+	}
+	return group, nil
 }
 
 func (s *groupService) UpdateGroupAvatar(ctx context.Context, groupID, userID, avatarURL string) (*models.Group, error) {

@@ -32,6 +32,7 @@ const (
 	minNightQuietDays = 2
 	// minMonths is from how many months on a story goes by month instead of by day.
 	minMonths = 3
+	// maxMonths is a year. Longer stories go by year, because they have two of the same month.
 	maxMonths = 12
 )
 
@@ -253,6 +254,12 @@ func yearToTell(transactions []models.Transaction, groupType models.GroupType, n
 	return name
 }
 
+func monthsBetween(from, to string) int {
+	a, _ := time.Parse("2006-01", from)
+	b, _ := time.Parse("2006-01", to)
+	return (b.Year()-a.Year())*12 + int(b.Month()) - int(a.Month())
+}
+
 // wrappedOffer guesses whether a trip has ended from how the group spends. A trip is one short burst of bills
 // followed by a silence that is long compared to the group's own rhythm. Only when someone said that it is a trip
 // can it be a long one, and a home is never over.
@@ -310,6 +317,11 @@ func wrappedFacts(bills []models.Transaction, members map[string]bool, convert f
 		monthsOf[name][month] = true
 	}
 	isLong := len(months) >= minMonths
+	unit := len("2026-01")
+	dates := slices.Sorted(maps.Keys(months))
+	if first, last := dates[0], dates[len(dates)-1]; monthsBetween(first, last) >= maxMonths {
+		unit = len("2026")
+	}
 	// The rent is the biggest bill of every month, so there is nothing to say about it.
 	isUsual := func(bill models.Transaction) bool { return isLong && len(monthsOf[nameOf(bill)]) >= minMonths }
 	isAllUsual := !slices.ContainsFunc(bills, func(bill models.Transaction) bool { return !isUsual(bill) })
@@ -324,7 +336,7 @@ func wrappedFacts(bills []models.Transaction, members map[string]bool, convert f
 		facts.From, facts.To = min(facts.From, bill.Date), max(facts.To, bill.Date)
 		facts.Total += amount
 		if isLong {
-			perDay[bill.Date[:len("2026-01")]] += amount
+			perDay[bill.Date[:unit]] += amount
 		} else {
 			perDay[bill.Date] += amount
 		}
